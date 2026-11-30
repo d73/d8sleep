@@ -15,6 +15,7 @@ from types import MappingProxyType
 from urllib import request, error, parse
 
 from fsutil import atomic_write_json
+from retention import ZIP_ERRORS, archive_old_sessions, archived_session_names
 
 AUTH = 'https://auth-api.8slp.net/v1/tokens'
 CLIENT = 'https://client-api.8slp.net/v1'
@@ -144,6 +145,7 @@ class _ArchiveEntry:
     interval_hash: str | None = None
     score: int | float | None = None
     order: int = 0
+    zipped: bool = False
 
 
 _ARCHIVE_NAME = re.compile(r'(left|right|solo)-.+-([0-9a-f]{64})\.json')
@@ -347,11 +349,15 @@ class EightClient:
         try:
             directory.mkdir(parents=True, exist_ok=True)
             entries = {}
+            for filename in archived_session_names(directory):
+                name = _ARCHIVE_NAME.fullmatch(filename)
+                if name:
+                    entries.setdefault(name.groups(), _ArchiveEntry(directory / filename, zipped=True))
             for path in directory.iterdir():
                 name = _ARCHIVE_NAME.fullmatch(path.name)
                 if name:
                     entries.setdefault(name.groups(), _ArchiveEntry(path))
-        except OSError:
+        except ZIP_ERRORS:
             logging.warning('Could not open the sleep session archive; live data is still available.')
             return False
         self._archived = entries
@@ -380,9 +386,11 @@ class EightClient:
         identity = str(session_id) if session_id is not None else 'start:' + interval['ts']
         digest = hashlib.sha256(json.dumps([str(user_id), identity], ensure_ascii=True).encode()).hexdigest()
         key = (side, digest)
+        entry = self._archived.get(key)
+        if entry is not None and entry.zipped:
+            return
         interval_hash = _content_hash(interval)
         score = scores.get(str(session_id))
-        entry = self._archived.get(key)
         if entry is None:
             start = datetime.fromisoformat(interval['ts'].replace('Z', '+00:00')).astimezone(timezone.utc)
             stamp = start.strftime('%Y-%m-%dT%H%M%SZ')
@@ -400,6 +408,17 @@ class EightClient:
             record = {'side': side, 'interval': interval, 'score': score}
             atomic_write_json(entry.path, record, ensure_ascii=False, indent=2, allow_nan=False, trailing_newline=True)
         self._archived[key] = _ArchiveEntry(entry.path, interval_hash, score, max(entry.order, order))
+
+    def maintain_archive(self):
+        directory = self.archive_dir
+        if directory is None:
+            return
+        with self._archive_lock:
+            filenames = archive_old_sessions(directory)
+            if directory == self._archive_root:
+                for filename in filenames:
+                    key = _ARCHIVE_NAME.fullmatch(filename).groups()
+                    self._archived[key] = _ArchiveEntry(directory / filename, zipped=True)
 
     def _archive_sessions(self, side, user_id, intervals, scores, order):
         """Persist raw intervals locally, serializing the index and writes."""

@@ -1,4 +1,5 @@
 import base64
+import ctypes
 import json
 import os
 import shutil
@@ -52,15 +53,46 @@ def manifest_server(name='d8sleep'):
 class WindowsLauncherTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
+        self.addCleanup(self.cleanup_checkout, temp)
         self.project = Path(temp.name) / 'disposable checkout'
         self.project.mkdir()
-        for name in ('app-control.ps1', 'install-pwa-launcher.ps1', 'launch-pwa.vbs'):
+        for name in ('app-control.ps1', 'install-pwa-launcher.ps1', 'launch-pwa.vbs', 'server-start.py'):
             shutil.copy2(ROOT / name, self.project / name)
         system = Path(os.environ['SystemRoot']) / 'System32'
         self.wscript = system / 'wscript.exe'
         self.powershell = system / 'WindowsPowerShell' / 'v1.0' / 'powershell.exe'
         self.env = {key: value for key, value in os.environ.items() if key.upper() != 'PORT'}
+
+    def cleanup_checkout(self, temporary):
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                temporary.cleanup()
+                return
+            except PermissionError as error:
+                if error.winerror not in (5, 32) or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)
+
+    def wait_for_child_exit(self, pid):
+        from ctypes import wintypes
+
+        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        kernel.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+        kernel.WaitForSingleObject.restype = wintypes.DWORD
+        kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+        handle = kernel.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+        if not handle:
+            error = ctypes.get_last_error()
+            if error == 87:  # The child already exited.
+                return
+            raise ctypes.WinError(error)
+        try:
+            self.assertEqual(kernel.WaitForSingleObject(handle, 5000), 0, 'Launcher child failed to exit')
+        finally:
+            kernel.CloseHandle(handle)
 
     def run_hidden(self, arguments, *, env=None):
         return subprocess.run(
@@ -159,8 +191,11 @@ class WindowsLauncherTests(unittest.TestCase):
         self.require_script_host()
         (self.project / 'app-control.ps1').write_text(r"""
 param($Action, $BrowserPathBase64, $BrowserArgumentsBase64)
-[IO.File]::WriteAllLines((Join-Path $PSScriptRoot 'captured.txt'),
-    [string[]]@($Action, $BrowserPathBase64, $BrowserArgumentsBase64))
+$pending = Join-Path $PSScriptRoot 'captured.tmp'
+[IO.File]::WriteAllLines($pending,
+    [string[]]@($PID, $Action, $BrowserPathBase64, $BrowserArgumentsBase64))
+[IO.File]::Move($pending, (Join-Path $PSScriptRoot 'captured.txt'))
+Start-Sleep -Milliseconds 250
 """, encoding='ascii')
         browser = encoded(r'C:\Browser %TEMP%\msedge_proxy.exe')
         arguments = encoded('--profile-directory="Profile 1" %TEMP%')
@@ -172,7 +207,9 @@ param($Action, $BrowserPathBase64, $BrowserArgumentsBase64)
         deadline = time.monotonic() + 10
         while not capture.exists() and time.monotonic() < deadline:
             time.sleep(0.05)
-        self.assertEqual(capture.read_text(encoding='utf-8').splitlines(), ['launch', browser, arguments])
+        pid, *received = capture.read_text(encoding='utf-8').splitlines()
+        self.wait_for_child_exit(int(pid))
+        self.assertEqual(received, ['launch', browser, arguments])
 
     def python_sentinel(self):
         local = self.project / 'fake-local'
@@ -234,7 +271,7 @@ output.Close
                 with self.subTest(port=value):
                     result = self.run_ps(r'& .\app-control.ps1 start', env={**self.env, 'PORT': value}, success=False)
                     self.assertNotEqual(result.returncode, 0)
-                    self.assertIn('Set PORT to a number from 1 to 65535', result.stderr)
+                    self.assertIn('Set PORT to a number from 1 to 65535', ' '.join(result.stderr.split()))
             self.assertFalse(starts.exists())
 
         with manifest_server(name='other service') as port:
@@ -243,6 +280,20 @@ output.Close
             self.assertIn('exited before it was ready', result.stderr)
         self.assertEqual(starts.read_text().splitlines(), ['-c', '-u'])
         self.assertFalse((self.project / '.d8sleep.pid').exists())
+
+    def test_server_import_failure_appends_to_error_log(self):
+        self.env['PATH'] = str(Path(sys.executable).parent) + os.pathsep + self.env['PATH']
+        (self.project / 'server.py').write_text('import missing_d8sleep_test_module\n', encoding='ascii')
+        error_log = self.project / '.d8sleep-server-error.log'
+        error_log.write_bytes(b'Previous stderr\n')
+        with manifest_server(name='different app') as port:
+            result = self.run_ps(r'& .\app-control.ps1 start', env={**self.env, 'PORT': str(port)}, success=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('exited before it was ready', ' '.join(result.stderr.split()))
+        self.assertFalse((self.project / '.d8sleep.pid').exists())
+        content = error_log.read_text(encoding='utf-8')
+        self.assertTrue(content.startswith('Previous stderr\n'))
+        self.assertIn("ModuleNotFoundError: No module named 'missing_d8sleep_test_module'", content)
 
     def test_cold_start_waits_for_the_manifest_before_recording_the_pid(self):
         with socket.socket() as listener:
@@ -290,3 +341,75 @@ Path('fixture-stopped').touch()
             deadline = time.monotonic() + 4
             while not stopped.exists() and time.monotonic() < deadline:
                 time.sleep(0.05)
+
+    def test_managed_restart_keeps_logs_and_archives_old_sessions_at_startup(self):
+        for name in ('eight.py', 'config.py', 'fsutil.py', 'retention.py'):
+            shutil.copy2(ROOT / name, self.project / name)
+        shutil.copy2(ROOT / 'server.py', self.project / 'app_server.py')
+        (self.project / 'server.py').write_text(r"""
+import sys
+import threading
+import time
+from pathlib import Path
+import app_server as server
+
+
+class FixtureServer(server.IdleServer):
+    def serve_until_idle(self):
+        def stop():
+            deadline = time.monotonic() + 15
+            while not Path('stop-fixture').exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.shutdown()
+
+        threading.Thread(target=stop, daemon=True).start()
+        super().serve_until_idle()
+
+
+server.IdleServer = FixtureServer
+server.main(managed_logs='--managed-logs' in sys.argv[1:])
+print('fixture shutdown', file=sys.stderr)
+Path('fixture-stopped').touch()
+""", encoding='ascii')
+        shutil.copytree(ROOT / 'static', self.project / 'static')
+        self.env = {key: value for key, value in self.env.items() if not key.upper().startswith('EIGHT_')}
+        self.env['PATH'] = str(Path(sys.executable).parent) + os.pathsep + self.env['PATH']
+        with socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            port = listener.getsockname()[1]
+        self.env['PORT'] = str(port)
+
+        out = self.project / '.d8sleep-server.log'
+        err = self.project / '.d8sleep-server-error.log'
+        out.write_bytes(b'Previous stdout\n')
+        err.write_bytes(b'Previous stderr\n')
+        sessions = self.project / 'data' / 'sessions'
+        sessions.mkdir(parents=True)
+        original = sessions / ('left-2024-01-01T000000Z-' + 'a' * 64 + '.json')
+        original.write_bytes(b'{"score": 84}')
+        for _ in range(2):
+            stop = self.project / 'stop-fixture'
+            stopped = self.project / 'fixture-stopped'
+            try:
+                self.assertIn('d8sleep started', self.run_ps(r'& .\app-control.ps1 start').stdout)
+                deadline = time.monotonic() + 4
+                while original.exists() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                self.assertFalse(original.exists())
+            finally:
+                stop.touch()
+                deadline = time.monotonic() + 5
+                while not stopped.exists() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                self.assertTrue(stopped.exists())
+                pid_file = self.project / '.d8sleep.pid'
+                if pid_file.exists():
+                    self.wait_for_child_exit(int(pid_file.read_text(encoding='ascii')))
+                    pid_file.unlink()
+                stop.unlink()
+                stopped.unlink()
+
+        self.assertTrue((sessions.parent / 'archive' / 'sessions-2024.zip').exists())
+        self.assertTrue(out.read_bytes().startswith(b'Previous stdout\n'))
+        self.assertEqual(out.read_bytes().count(f'd8sleep: http://localhost:{port}'.encode()), 2)
+        self.assertEqual(err.read_bytes(), b'Previous stderr\nfixture shutdown\nfixture shutdown\n')

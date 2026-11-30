@@ -3,6 +3,7 @@ import json
 import os
 import re
 import socket
+import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -11,12 +12,16 @@ from urllib.parse import urlsplit, parse_qs
 from config import ROOT, load_env
 from eight import EightClient, ApiError
 from fsutil import atomic_write_json
+from retention import (
+    MAINTENANCE_INTERVAL, SESSION_SWEEP_INTERVAL, ServerLog, archive_old_sessions, expire_log_zips,
+)
 
 command_lock = Lock()
 prefs_lock = Lock()
 idle_lock = Lock()
 PREFS_PATH = ROOT / 'data' / 'prefs.json'
 IDLE_PATH = ROOT / 'data' / 'idle.json'
+SESSIONS_PATH = ROOT / 'data' / 'sessions'
 STATIC_ROUTES = {
     '/': ('index.html', 'text/html; charset=utf-8'),
     '/app.js': ('app.js', 'text/javascript; charset=utf-8'),
@@ -66,8 +71,9 @@ def save_idle(data):
         _idle_cache = None
 
 class IdleServer(ThreadingHTTPServer):
-    def __init__(self, *args):
+    def __init__(self, *args, maintenance=None):
         super().__init__(*args)
+        self.maintenance = maintenance
         self.activity_lock = RLock()
         self.last_activity = time.monotonic()
         self.active_requests = 0
@@ -83,7 +89,14 @@ class IdleServer(ThreadingHTTPServer):
             self.last_activity = time.monotonic()
 
     def stop_when_idle(self):
-        while not self.idle_stop.wait(1):
+        next_maintenance = 0
+        while not self.idle_stop.is_set():
+            now = time.monotonic()
+            if self.maintenance is not None and now >= next_maintenance:
+                next_maintenance = now + MAINTENANCE_INTERVAL
+                self.maintenance(now)
+            if self.idle_stop.wait(1):
+                return
             minutes = load_idle()['minutes']
             with self.activity_lock:
                 if minutes and not self.active_requests and time.monotonic() - self.last_activity >= minutes * 60:
@@ -329,14 +342,36 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError as exc:
             return self.send(400, {'error': str(exc)})
 
-def main():
+def main(*, managed_logs=False):
     global client
+    logs = ()
+    if managed_logs:
+        sys.stdout = ServerLog(ROOT / '.d8sleep-server.log', sys.stdout)
+        sys.stderr = ServerLog(ROOT / '.d8sleep-server-error.log', sys.stderr)
+        logs = (sys.stdout, sys.stderr)
     load_env()
     if os.getenv('EIGHT_EMAIL') and os.getenv('EIGHT_PASSWORD'):
-        client = EightClient(os.environ['EIGHT_EMAIL'], os.environ['EIGHT_PASSWORD'], archive_dir=ROOT / 'data' / 'sessions')
+        client = EightClient(os.environ['EIGHT_EMAIL'], os.environ['EIGHT_PASSWORD'], archive_dir=SESSIONS_PATH)
+
+    next_session_sweep = 0
+
+    def maintain(now):
+        nonlocal next_session_sweep
+        if logs:
+            wall_time = time.time()
+            for log in logs:
+                log.maintain(wall_time)
+            expire_log_zips(ROOT / 'logs', wall_time)
+        if now >= next_session_sweep:
+            next_session_sweep = now + SESSION_SWEEP_INTERVAL
+            if client is None:
+                archive_old_sessions(SESSIONS_PATH)
+            else:
+                client.maintain_archive()
+
     port = int(os.getenv('PORT', '8787'))
     print(f'd8sleep: http://localhost:{port} (also available on your home network)')
-    IdleServer(('0.0.0.0', port), Handler).serve_until_idle()
+    IdleServer(('0.0.0.0', port), Handler, maintenance=maintain).serve_until_idle()
 
 if __name__ == '__main__':
-    main()
+    main(managed_logs='--managed-logs' in sys.argv[1:])

@@ -7,8 +7,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $projectDir = $PSScriptRoot
 $serverPath = Join-Path $projectDir 'server.py'
+$entryPath = Join-Path $projectDir 'server-start.py'
 $pidPath = Join-Path $projectDir '.d8sleep.pid'
-$logPath = Join-Path $projectDir '.d8sleep-server.log'
 $errPath = Join-Path $projectDir '.d8sleep-server-error.log'
 
 function Get-ManagedServer {
@@ -16,7 +16,9 @@ function Get-ManagedServer {
     $idValue = 0
     if (-not [int]::TryParse((Get-Content -LiteralPath $pidPath -Raw).Trim(), [ref]$idValue)) { return $null }
     $process = Get-CimInstance Win32_Process -Filter "ProcessId = $idValue"
-    if ($process -and $process.CommandLine -and $process.CommandLine.Contains($serverPath) -and $process.Name -match '^python(w|3(\.\d+)?)?\.exe$') { return $process }
+    if ($process -and $process.CommandLine -and
+        ($process.CommandLine.Contains($entryPath) -or $process.CommandLine.Contains($serverPath)) -and
+        $process.Name -match '^python(w|3(\.\d+)?)?\.exe$') { return $process }
     return $null
 }
 
@@ -151,8 +153,8 @@ function Start-Server([int]$Port) {
     Write-Host 'Starting d8sleep...'
     $python = Find-Python
     if (Test-Path -LiteralPath $pidPath) { Remove-Item -LiteralPath $pidPath -Force }
-    $process = Start-Process -FilePath $python -ArgumentList @('-u', ('"' + $serverPath + '"')) `
-        -WorkingDirectory $projectDir -WindowStyle Hidden -RedirectStandardOutput $logPath -RedirectStandardError $errPath -PassThru
+    $process = Start-Process -FilePath $python -ArgumentList @('-u', ('"' + $entryPath + '"'), '--managed-logs') `
+        -WorkingDirectory $projectDir -WindowStyle Hidden -PassThru
     try {
         Wait-ServerReady $Port $process
         Set-Content -LiteralPath $pidPath -Value $process.Id -Encoding ascii
