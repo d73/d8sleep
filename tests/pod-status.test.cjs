@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '../static/app.js'), 'utf8').replace(/\r\n/g, '\n');
-const code = source.slice(source.indexOf('function whenShort('), source.indexOf('let sessionRequest='));
+const code = source.slice(source.indexOf('const DATE_FIELDS'), source.indexOf('let sessionRequest='));
 
 function element(tag) {
   return { tag, children: [], attrs: {}, style: { props: {}, setProperty(k, v) { this.props[k] = v; } }, textContent: '', className: '',

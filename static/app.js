@@ -70,13 +70,30 @@ restorePowerLabel();
 document.querySelectorAll('#slider,#power').forEach(x=>x.disabled=true);
 // Approximate community-derived mapping; levels are not thermometer readings.
 const points = [[-100,55],[-90,61],[-58,68],[-17,77],[1,81],[17,86],[44,95],[72,104],[92,110],[100,111]];
-function degrees(level) { if (typeof level !== 'number' || level < -100 || level > 100) return '—'; let f=points[0][1]; for(let i=1;i<points.length;i++){ const [x,y]=points[i], [px,py]=points[i-1]; if(level<=x){f=py+(y-py)*(level-px)/(x-px);break;} } return `${Math.round(unit==='F'?f:(f-32)*5/9)}°${unit}`; }
+function degrees(level) {
+  if (typeof level !== 'number' || level < -100 || level > 100) return '—';
+  let fahrenheit = points[0][1];
+  for (let i = 1; i < points.length; i++) {
+    const [x, y] = points[i];
+    const [previousX, previousY] = points[i - 1];
+    if (level <= x) {
+      fahrenheit = previousY + (y - previousY) * (level - previousX) / (x - previousX);
+      break;
+    }
+  }
+  return `${Math.round(unit === 'F' ? fahrenheit : (fahrenheit - 32) * 5 / 9)}°${unit}`;
+}
 function say(text, online=false){ $('message').textContent=text; $('connection').textContent=online?'Connected':'Needs attention'; $('connection').classList.toggle('online',online); }
-// GET when there is no body, otherwise POST JSON. Errors carry the HTTP status.
-async function api(path, body) {
+// JSON requests share the same connection and HTTP error handling.
+async function api(path, method = 'GET', body) {
   let response;
   try {
-    response = await fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : { cache: 'no-store' });
+    const options = method === 'GET' ? { cache: 'no-store' } : {
+      method,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    };
+    response = await fetch(path, options);
   } catch {
     throw Error('Can’t reach d8sleep. Check your connection.');
   }
@@ -153,8 +170,22 @@ function choiceList(options,current){
   for(const [value,text] of list){const chip=document.createElement('em');chip.textContent=text;if(value===current){chip.className='on';chip.setAttribute('aria-current','true');}chips.append(chip);}
   return chips;
 }
-function whenShort(value){if(!value)return '—';const date=new Date(value);return Number.isNaN(date.getTime())?'—':date.toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});}
-function when(value){if(!value)return '—';const date=new Date(value);return Number.isNaN(date.getTime())?'—':date.toLocaleString();}
+const DATE_FIELDS = { month: 'short', day: 'numeric' };
+const TIME_FIELDS = { hour: 'numeric', minute: '2-digit' };
+const DATE_TIME_FIELDS = { ...DATE_FIELDS, ...TIME_FIELDS };
+
+function formatDate(value, method = 'toLocaleString', fields, fallback = '—') {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? fallback : date[method](undefined, fields);
+}
+
+function whenShort(value) {
+  return value ? formatDate(value, 'toLocaleString', DATE_TIME_FIELDS) : '—';
+}
+
+function when(value) {
+  return value ? formatDate(value) : '—';
+}
 function renderLive(){
   const strip=$('status-strip'), hero=$('live-status'), details=$('live-details'), d=deviceData, side=sides.find(s=>s.side===selected);
   strip.replaceChildren();hero.replaceChildren();details.replaceChildren();
@@ -196,12 +227,49 @@ let sessionRequest=0, sessionInFlight=null, sessionCheckedAt=null;
 let nightIndex=0;
 const STAGE_DEFS=[['deep','Deep'],['rem','REM'],['light','Light'],['awake','Awake']];
 const SUMMARY_STREAMS=[['heartRate','HR',' bpm'],['hrv','HRV',' ms'],['respiratoryRate','Resp',' brpm'],['tempBedC','Bed',''],['tempRoomC','Room','']];
-function formatDuration(seconds){if(!Number.isFinite(seconds)||seconds<0)return '—';const minutes=Math.round(seconds/60),hours=Math.floor(minutes/60);return hours?`${hours}h ${String(minutes%60).padStart(2,'0')}m`:`${minutes}m`;}
-function clockTime(value){const ms=Date.parse(value);return Number.isFinite(ms)?new Date(ms).toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'}):'—';}
-function dayLabel(value){const ms=Date.parse(value);return Number.isFinite(ms)?new Date(ms).toLocaleDateString(undefined,{month:'short',day:'numeric'}):'';}
-function nightLabel(night){const start=dayLabel(night?.sleep_start||night?.start),end=dayLabel(night?.sleep_end||night?.presence_end);if(!start)return 'No session';return end&&end!==start?`${start} – ${end}`:start;}
-function nightList(session){const list=Array.isArray(session?.sessions)&&session.sessions.length?session.sessions:(session?[session]:[]);if(nightIndex>=list.length)nightIndex=Math.max(0,list.length-1);return list;}
-function seriesStats(night,key){const values=(Array.isArray(night?.series?.[key])?night.series[key]:[]).map(p=>p&&p.value).filter(v=>typeof v==='number'&&Number.isFinite(v));if(!values.length)return null;let min=Infinity,max=-Infinity,sum=0;for(const v of values){min=Math.min(min,v);max=Math.max(max,v);sum+=v;}return {avg:sum/values.length,min,max};}
+function formatDuration(seconds) {
+  if (!Number.isFinite(seconds) || seconds < 0) return '—';
+  const minutes = Math.round(seconds / 60);
+  const hours = Math.floor(minutes / 60);
+  return hours ? `${hours}h ${String(minutes % 60).padStart(2, '0')}m` : `${minutes}m`;
+}
+
+function clockTime(value) {
+  return formatDate(Date.parse(value), 'toLocaleTimeString', TIME_FIELDS);
+}
+
+function dayLabel(value) {
+  return formatDate(Date.parse(value), 'toLocaleDateString', DATE_FIELDS, '');
+}
+
+function nightLabel(night) {
+  const start = dayLabel(night?.sleep_start || night?.start);
+  const end = dayLabel(night?.sleep_end || night?.presence_end);
+  if (!start) return 'No session';
+  return end && end !== start ? `${start} – ${end}` : start;
+}
+
+function nightList(session) {
+  const list = Array.isArray(session?.sessions) && session.sessions.length
+    ? session.sessions : (session ? [session] : []);
+  if (nightIndex >= list.length) nightIndex = Math.max(0, list.length - 1);
+  return list;
+}
+
+function seriesStats(night, key) {
+  const series = night?.series?.[key];
+  const values = (Array.isArray(series) ? series : [])
+    .map(point => point && point.value)
+    .filter(value => typeof value === 'number' && Number.isFinite(value));
+  if (!values.length) return null;
+  let min = Infinity, max = -Infinity, sum = 0;
+  for (const value of values) {
+    min = Math.min(min, value);
+    max = Math.max(max, value);
+    sum += value;
+  }
+  return { avg: sum / values.length, min, max };
+}
 function summaryParts(key, suffix, stats) {
   if (!stats) return { avg: '—', range: 'No data' };
   const format = value => isTempStream(key) ? String(Math.round(chartNumber(key, value)))
@@ -289,16 +357,52 @@ function renderSession(){
 const CHART_STREAMS=[['heartRate','Heart Rate','HR'],['hrv','HRV','HRV'],['tempBedC','Bed Temp','Bed'],['respiratoryRate','Resp Rate','Resp'],['tempRoomC','Room Temp','Room']];
 const CHART_DEFAULT_COLORS={heartRate:'#e57373',hrv:'#64b5f6',tempBedC:'#ffb74d',respiratoryRate:'#4db6ac',tempRoomC:'#9575cd'};
 const CHART_GAP_MS=30*60*1000, CHART_MATCH_MS=10*60*1000;
-function chartStep(points){if(points.length<2)return 0;const gaps=[];for(let i=1;i<points.length;i++)gaps.push(points[i].time-points[i-1].time);gaps.sort((a,b)=>a-b);return gaps[Math.floor(gaps.length/2)];}
+function chartStep(points) {
+  if (points.length < 2) return 0;
+  const gaps = [];
+  for (let i = 1; i < points.length; i++) gaps.push(points[i].time - points[i - 1].time);
+  gaps.sort((a, b) => a - b);
+  return gaps[Math.floor(gaps.length / 2)];
+}
 const STAGE_DEFAULT_COLORS={deep:'#5c6bc0',rem:'#ba68c8',light:'#4fc3f7',awake:'#ffb74d'};
 let chartPrefs={colors:{...CHART_DEFAULT_COLORS},active:['heartRate'],stageColors:{...STAGE_DEFAULT_COLORS},order:CHART_STREAMS.map(s=>s[0])}, chartSession=null, chartSaveTimer=null;
 // The user's chosen order of the five indicators; chips, the colour list, the readout and the nightly strip all follow it.
-function orderedStreams(){const rank=new Map(chartPrefs.order.map((k,i)=>[k,i]));return [...CHART_STREAMS].sort((a,b)=>(rank.has(a[0])?rank.get(a[0]):99)-(rank.has(b[0])?rank.get(b[0]):99));}
-function moveStream(key,toIndex){const rest=chartPrefs.order.filter(k=>k!==key);rest.splice(Math.max(0,Math.min(rest.length,toIndex)),0,key);chartPrefs.order=rest;}
-function isTempStream(key){return key==='tempBedC'||key==='tempRoomC';}
-function chartNumber(key,value){return isTempStream(key)&&unit==='F'?value*9/5+32:value;}
-function chartText(key,value){const n=chartNumber(key,value);if(isTempStream(key))return `${Math.round(n)}°${unit==='F'?'F':'C'}`;return key==='respiratoryRate'?n.toFixed(1):String(Math.round(n));}
-function chartPoints(session,key){const raw=session?.series?.[key]??(key==='heartRate'?session?.heart_rate_series:null);return (Array.isArray(raw)?raw:[]).filter(p=>p&&typeof p.value==='number'&&Number.isFinite(p.value)&&typeof p.timestamp==='string'&&Number.isFinite(Date.parse(p.timestamp))).map(p=>({time:Date.parse(p.timestamp),value:p.value})).sort((a,b)=>a.time-b.time);}
+function orderedStreams() {
+  const rank = new Map(chartPrefs.order.map((key, index) => [key, index]));
+  return [...CHART_STREAMS].sort(([a], [b]) => (rank.get(a) ?? 99) - (rank.get(b) ?? 99));
+}
+
+function moveStream(key, toIndex) {
+  const rest = chartPrefs.order.filter(item => item !== key);
+  rest.splice(Math.max(0, Math.min(rest.length, toIndex)), 0, key);
+  chartPrefs.order = rest;
+}
+
+function isTempStream(key) {
+  return key === 'tempBedC' || key === 'tempRoomC';
+}
+
+function chartNumber(key, value) {
+  return isTempStream(key) && unit === 'F' ? value * 9 / 5 + 32 : value;
+}
+
+function chartText(key, value) {
+  const number = chartNumber(key, value);
+  if (isTempStream(key)) return `${Math.round(number)}°${unit === 'F' ? 'F' : 'C'}`;
+  return key === 'respiratoryRate' ? number.toFixed(1) : String(Math.round(number));
+}
+
+function chartPoints(session, key) {
+  const raw = session?.series?.[key] ?? (key === 'heartRate' ? session?.heart_rate_series : null);
+  if (!Array.isArray(raw)) return [];
+  const points = [];
+  for (const point of raw) {
+    if (!Number.isFinite(point?.value) || typeof point.timestamp !== 'string') continue;
+    const time = Date.parse(point.timestamp);
+    if (Number.isFinite(time)) points.push({ time, value: point.value });
+  }
+  return points.sort((a, b) => a.time - b.time);
+}
 function nearestIndex(list,time,get){let lo=0,hi=list.length-1;while(lo<hi){const mid=Math.floor((lo+hi)/2);if(get(list[mid])<time)lo=mid+1;else hi=mid;}return lo>0&&time-get(list[lo-1])<=get(list[lo])-time?lo-1:lo;}
 /** Turns whatever the server stored into a complete, valid preferences object. */
 function normalizeChartPrefs(raw) {
@@ -343,7 +447,7 @@ function renderSessionChart(session){
     if(single){const pad=Math.max((max-min)*0.1,key==='respiratoryRate'||isTempStream(key)?0.5:5);min-=pad;max+=pad;}
     scale[key]={min,max,y:value=>{const n=chartNumber(key,value);return max===min?76:140-(n-min)/(max-min)*128;}};}
   svg.setAttribute('viewBox','0 0 320 160');svg.setAttribute('role','img');svg.setAttribute('tabindex','0');
-  svg.setAttribute('aria-label',`Session chart of ${active.map(s=>s[1]).join(', ')}, from ${new Date(first).toLocaleString()} to ${new Date(last).toLocaleString()}. Use left and right arrow keys to inspect the session.`);
+  svg.setAttribute('aria-label',`Session chart of ${active.map(s=>s[1]).join(', ')}, from ${formatDate(first)} to ${formatDate(last)}. Use left and right arrow keys to inspect the session.`);
   for(const fraction of [0,0.5,1]){const yy=140-fraction*128;svg.append(node('line',{x1:left,x2:right,y1:yy,y2:yy,class:'chart-grid-line'}));
     if(single){const s=scale[active[0][0]],value=s.min+(s.max-s.min)*fraction,label=node('text',{x:30,y:yy+3,'text-anchor':'end',class:'chart-axis-label'});label.textContent=(s.max-s.min)<10?value.toFixed(1):String(Math.round(value));svg.append(label);}}
   let gaps=false;
@@ -362,7 +466,7 @@ function renderSessionChart(session){
     active.forEach(([key,,short],i)=>{const pts=data[key],j=nearestIndex(pts,time,p=>p.time),p=pts[j];
       if(p&&Math.abs(p.time-time)<=Math.max(CHART_MATCH_MS,0.6*chartStep(pts))){parts.push(`${short} ${chartText(key,p.value)}`);markers[i].setAttribute('cx',String(x(p.time)));markers[i].setAttribute('cy',String(scale[key].y(p.value)));markers[i].setAttribute('visibility','visible');}
       else{parts.push(`${short} —`);markers[i].setAttribute('visibility','hidden');}});
-    readout.textContent=`${new Date(time).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})} · ${parts.join(' · ')}`;
+    readout.textContent=`${formatDate(time, 'toLocaleString', DATE_TIME_FIELDS)} · ${parts.join(' · ')}`;
   }
   function selectAtPointer(event){const rect=svg.getBoundingClientRect();if(!rect.width)return;const position=(event.clientX-rect.left)*320/rect.width,fraction=Math.max(0,Math.min(1,(position-left)/span));showIndex(nearestIndex(sorted,first+(last-first)*fraction,t=>t));}
   svg.addEventListener('pointermove',selectAtPointer);svg.addEventListener('click',selectAtPointer);
@@ -372,7 +476,7 @@ function renderSessionChart(session){
     event.preventDefault();showIndex(next);});
   container.append(svg);
   const range=document.createElement('div');range.className='heart-chart-range';
-  const format=time=>new Date(time).toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'});
+  const format = time => formatDate(time, 'toLocaleTimeString', TIME_FIELDS);
   const start=document.createElement('span');start.textContent=format(first);range.append(start);
   if(last!==first){const end=document.createElement('span');end.textContent=format(last);range.append(end);}container.append(range);
   if(gaps){const note=document.createElement('p');note.className='heart-chart-note';note.textContent='Unusually long gaps in a stream are not connected.';container.append(note);}
@@ -409,13 +513,51 @@ function renderChartColors(){
   const reset=document.createElement('button');reset.type='button';reset.className='chart-colors-reset';reset.textContent='Reset defaults';reset.disabled=readOnly;
   reset.addEventListener('click',()=>{chartPrefs.colors={...CHART_DEFAULT_COLORS};chartPrefs.order=CHART_STREAMS.map(s=>s[0]);commitStreamOrder();});box.append(reset);
 }
-function sendChartPrefs(){clearTimeout(chartSaveTimer);chartSaveTimer=null;if(readOnly)return;fetch('/api/prefs',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(chartPrefs)}).catch(()=>{});}
-function saveChartPrefs(){clearTimeout(chartSaveTimer);chartSaveTimer=setTimeout(sendChartPrefs,300);}
+function sendChartPrefs() {
+  clearTimeout(chartSaveTimer);
+  chartSaveTimer = null;
+  if (readOnly) return;
+  api('/api/prefs', 'PUT', chartPrefs).catch(() => {});
+}
+
+function saveChartPrefs() {
+  clearTimeout(chartSaveTimer);
+  chartSaveTimer = setTimeout(sendChartPrefs, 300);
+}
 // Colour pickers: closing one (outside click, Escape, or its button) saves immediately instead of waiting out the debounce.
 const COLOR_POPOVERS=[['chart-colors','chart-colors-btn'],['stage-colors','stage-colors-btn']];
-function closeColorPopovers(){let closed=false;for(const [boxId,buttonId] of COLOR_POPOVERS){const box=$(boxId);if(box&&!box.hidden){box.hidden=true;$(buttonId).setAttribute('aria-expanded','false');closed=true;}}if(closed)sendChartPrefs();return closed;}
-function toggleColorPopover(boxId,buttonId,render){const box=$(boxId),opening=box.hidden;closeColorPopovers();if(opening){render();box.hidden=false;$(buttonId).setAttribute('aria-expanded','true');}}
-async function loadChartPrefs(){try{const data=await api('/api/prefs');chartPrefs=normalizeChartPrefs(data.prefs);}catch{}renderChartColors();renderStageColors();renderSession();}
+function closeColorPopovers() {
+  let closed = false;
+  for (const [boxId, buttonId] of COLOR_POPOVERS) {
+    const box = $(boxId);
+    if (!box || box.hidden) continue;
+    box.hidden = true;
+    $(buttonId).setAttribute('aria-expanded', 'false');
+    closed = true;
+  }
+  if (closed) sendChartPrefs();
+  return closed;
+}
+
+function toggleColorPopover(boxId, buttonId, render) {
+  const box = $(boxId);
+  const opening = box.hidden;
+  closeColorPopovers();
+  if (!opening) return;
+  render();
+  box.hidden = false;
+  $(buttonId).setAttribute('aria-expanded', 'true');
+}
+
+async function loadChartPrefs() {
+  try {
+    const data = await api('/api/prefs');
+    chartPrefs = normalizeChartPrefs(data.prefs);
+  } catch {}
+  renderChartColors();
+  renderStageColors();
+  renderSession();
+}
 async function pollSession(){
   if(document.hidden||!selected||busy||dragging||sessionInFlight===selected)return;
   const side=selected, request=++sessionRequest;sessionInFlight=side;
@@ -454,7 +596,22 @@ let polling=false, revision=0;
 async function pollStatus(){if(document.hidden||busy||dragging||polling)return;polling=true;const atStart=revision;try{const data=await readStatus();if(!busy&&!dragging&&revision===atStart)update(data);}catch(e){if(!busy&&!dragging)say(e.message);}finally{polling=false;}}
 setInterval(pollStatus,30000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)void pollStatus();});
-async function change(path, data){if(busy)return;revision++;busy=true;render();say('Updating…',true);try{update(await api(path,data));}catch(e){say(e.message);await refreshAfterError();}finally{busy=false;render();}}
+async function change(path, data) {
+  if (busy) return;
+  revision++;
+  busy = true;
+  render();
+  say('Updating…', true);
+  try {
+    update(await api(path, 'POST', data));
+  } catch (error) {
+    say(error.message);
+    await refreshAfterError();
+  } finally {
+    busy = false;
+    render();
+  }
+}
 async function refreshAfterError(){try{const data=await readStatus();sides=data.sides;statusAvailable=true;}catch{}}
 function level(n){
   if(busy && !levelRunning)return;
@@ -471,7 +628,7 @@ async function sendLevels(){
   try{
     while(queuedLevel){
       const request=queuedLevel; queuedLevel=null;
-      const data=await api('/api/level',request);
+      const data = await api('/api/level', 'POST', request);
       sides=data.sides;
       if(queuedLevel){
         const pending=sides.find(s=>s.side===queuedLevel.side);
@@ -519,9 +676,40 @@ heartbeat();setInterval(heartbeat,30000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)heartbeat();});
 const idleSelect=$('idle-timeout'), idleCustom=$('idle-custom'), idleRow=$('idle-custom-row');
 let idleSaved=0, idleWritable=false;
-function showIdle(value){idleSaved=value;const preset=['0','5','15','30','60'].includes(String(value));idleSelect.value=preset?String(value):'custom';idleRow.hidden=preset;if(!preset)idleCustom.value=String(value);}
-async function loadIdle(){try{const data=await api('/api/idle');idleWritable=!data.readonly;showIdle(data.minutes);idleSelect.disabled=!idleWritable;idleCustom.disabled=!idleWritable;}catch{$('idle-error').textContent='Could not load idle timeout.';}}
-async function saveIdle(value){if(!Number.isInteger(value)||(value!==0&&(value<5||value>1440))){$('idle-error').textContent='Enter a whole number from 5 to 1440.';return;}try{const response=await fetch('/api/idle',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({minutes:value})});const data=await response.json();if(!response.ok)throw Error(data.error);showIdle(data.minutes);$('idle-error').textContent='';}catch{showIdle(idleSaved);$('idle-error').textContent='Could not save idle timeout.';}}
+function showIdle(value) {
+  idleSaved = value;
+  const preset = ['0', '5', '15', '30', '60'].includes(String(value));
+  idleSelect.value = preset ? String(value) : 'custom';
+  idleRow.hidden = preset;
+  if (!preset) idleCustom.value = String(value);
+}
+
+async function loadIdle() {
+  try {
+    const data = await api('/api/idle');
+    idleWritable = !data.readonly;
+    showIdle(data.minutes);
+    idleSelect.disabled = !idleWritable;
+    idleCustom.disabled = !idleWritable;
+  } catch {
+    $('idle-error').textContent = 'Could not load idle timeout.';
+  }
+}
+
+async function saveIdle(value) {
+  if (!Number.isInteger(value) || (value !== 0 && (value < 5 || value > 1440))) {
+    $('idle-error').textContent = 'Enter a whole number from 5 to 1440.';
+    return;
+  }
+  try {
+    const data = await api('/api/idle', 'PUT', { minutes: value });
+    showIdle(data.minutes);
+    $('idle-error').textContent = '';
+  } catch {
+    showIdle(idleSaved);
+    $('idle-error').textContent = 'Could not save idle timeout.';
+  }
+}
 idleSelect.addEventListener('change',()=>{if(idleSelect.value==='custom'){idleRow.hidden=false;idleCustom.value=idleSaved||5;idleCustom.focus();}else{idleRow.hidden=true;void saveIdle(Number(idleSelect.value));}});
 idleCustom.addEventListener('change',()=>void saveIdle(idleCustom.value.trim()===''?NaN:Number(idleCustom.value)));
 void loadIdle();

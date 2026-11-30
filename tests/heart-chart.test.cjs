@@ -4,6 +4,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '../static/app.js'), 'utf8');
+const helpers = source.slice(source.indexOf('async function api('), source.indexOf('function colorSlider('))
+  + source.slice(source.indexOf('const DATE_FIELDS'), source.indexOf('function renderLive()'));
 const code = source.slice(source.indexOf('// --- Session chart ---'), source.indexOf('async function pollSession()'));
 
 function element(tag) {
@@ -22,11 +24,10 @@ function setup(session, { unit = 'C', readOnly = false } = {}) {
   const ctx = vm.createContext({
     $: id => ids[id], unit, readOnly,
     document: { createElement: element, createElementNS: (_, tag) => element(tag), addEventListener(type, fn) { (docHandlers[type] ||= []).push(fn); }, removeEventListener(type, fn) { docHandlers[type] = (docHandlers[type] || []).filter(f => f !== fn); } },
-    fetch: async (url, init) => { fetches.push({ url, init }); return { ok: true }; },
-    api: async () => ({ prefs: {} }),
+    fetch: async (url, init) => { fetches.push({ url, init }); return { ok: true, json: async () => ({ prefs: {} }) }; },
     setTimeout: fn => { timers.push(fn); return timers.length; }, clearTimeout: () => {},
   });
-  vm.runInContext(code, ctx);
+  vm.runInContext(helpers + code, ctx);
   ctx.renderSessionChart(session);
   const svg = () => ids['heart-chart-content'].children[0];
   const prefs = () => vm.runInContext('chartPrefs', ctx);
