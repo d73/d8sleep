@@ -2,6 +2,8 @@ import json
 import tempfile
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 from http.client import HTTPConnection
 from unittest.mock import patch
@@ -257,6 +259,131 @@ class ServerTests(unittest.TestCase):
         conn=HTTPConnection('127.0.0.1', port)
         conn.request('POST', path, json.dumps(body), {'Content-Type':'application/json','Origin':origin or f'http://127.0.0.1:{port}'})
         res=conn.getresponse(); data=json.loads(res.read()); conn.close(); return res.status, data
+
+    def json_request(self, method, path, data=None, headers=None):
+        port = self.httpd.server_port
+        request_headers = {'Origin': f'http://127.0.0.1:{port}', 'Content-Type': 'application/json'}
+        request_headers.update(headers or {})
+        with closing(HTTPConnection('127.0.0.1', port, timeout=3)) as connection:
+            connection.request(method, path, json.dumps(data) if data is not None else None, request_headers)
+            response = connection.getresponse()
+            return response.status, json.loads(response.read())
+
+    def test_write_guards_and_client_errors_preserve_response_order(self):
+        for method, path in [('PUT', '/api/prefs'), ('POST', '/api/power')]:
+            with self.subTest(method=method):
+                for headers in [
+                    {'Host': 'attacker.example'}, {'Origin': 'https://127.0.0.1'},
+                    {'Content-Type': 'text/plain'}, {'Content-Type': 'Application/JSON'},
+                ]:
+                    self.assertEqual(self.json_request(method, path, {}, headers), (
+                        403, {'error': 'Request origin is not allowed.'},
+                    ))
+                self.assertEqual(self.json_request(method, path, None), (400, {'error': 'Invalid request size.'}))
+
+        with patch.object(server, 'client', None):
+            self.assertEqual(self.json_request('POST', '/api/power', []), (400, {'error': 'Invalid request.'}))
+            self.assertEqual(self.json_request('PUT', '/unknown')[0], 404)
+            self.assertEqual(self.json_request('POST', '/unknown')[0], 400)
+            self.assertEqual(self.json_request('POST', '/unknown', {})[0], 401)
+            self.assertEqual(self.json_request('GET', '/api/session?side=bad')[0], 401)
+
+        def unavailable(*_):
+            raise ApiError('fixture offline')
+
+        with patch.object(server, 'client', EightClient('a', 'b', unavailable)):
+            self.assertEqual(self.json_request('GET', '/api/status'), (502, {'error': 'fixture offline'}))
+
+    def test_slow_status_leaves_settings_and_independent_commands_responsive(self):
+        fake = FakeTransport()
+        first_read = threading.Event()
+        release_read = threading.Event()
+        first_read_lock = threading.Lock()
+        first_read_started = False
+
+        def transport(method, url, data, token):
+            nonlocal first_read_started
+            if method == 'GET' and url.endswith('/left-id/temperature'):
+                with first_read_lock:
+                    wait = not first_read_started
+                    first_read_started = True
+                if wait:
+                    first_read.set()
+                    if not release_read.wait(5):
+                        raise ApiError('fixture read timed out')
+            return fake(method, url, data, token)
+
+        current = EightClient('a', 'b', transport)
+        with tempfile.TemporaryDirectory() as directory, ThreadPoolExecutor(max_workers=4) as pool, \
+                patch.object(server, 'client', current), \
+                patch.object(server, 'PREFS_PATH', Path(directory) / 'prefs.json'), \
+                patch.object(server, 'IDLE_PATH', Path(directory) / 'idle.json'):
+            pending = pool.submit(self.json_request, 'GET', '/api/status')
+            try:
+                self.assertTrue(first_read.wait(2))
+                prefs = pool.submit(self.json_request, 'PUT', '/api/prefs', {'active': ['hrv']})
+                idle = pool.submit(self.json_request, 'PUT', '/api/idle', {'minutes': 15})
+                command = pool.submit(self.json_request, 'POST', '/api/level', {'side': 'left', 'level': 10})
+                self.assertEqual(prefs.result(2)[1]['prefs']['active'], ['hrv'])
+                self.assertEqual(idle.result(2), (200, {'minutes': 15}))
+                self.assertEqual(self.json_request('GET', '/api/idle'), (200, {'minutes': 15, 'readonly': False}))
+                status, data = command.result(2)
+                self.assertEqual(status, 200)
+                self.assertEqual(data['pod_name'], 'Pod 4')
+                self.assertFalse(data['readonly'])
+                self.assertFalse(pending.done())
+            finally:
+                release_read.set()
+            self.assertEqual(pending.result(2)[0], 200)
+        self.assertEqual([call[2] for call in fake.calls if call[0] == 'PUT'], [{'currentLevel': 10}])
+
+    def test_overlapping_commands_wait_for_the_first_readback(self):
+        fake = FakeTransport()
+        first_readback = threading.Event()
+        release_readback = threading.Event()
+        second_arrived = threading.Event()
+        second_write = threading.Event()
+        current_level = 0
+
+        def transport(method, url, data, token):
+            nonlocal current_level
+            if url.endswith('/left-id/temperature'):
+                if method == 'PUT':
+                    current_level = data['currentLevel']
+                    if current_level == 20:
+                        second_write.set()
+                elif method == 'GET':
+                    if current_level == 10:
+                        first_readback.set()
+                        if not release_readback.wait(5):
+                            raise ApiError('fixture readback timed out')
+                    return {'currentLevel': current_level, 'currentState': {'type': 'smart'}}
+            return fake(method, url, data, token)
+
+        original_response = server.Handler.command_response
+
+        def command_response(handler, current, data):
+            if data['level'] == 20:
+                second_arrived.set()
+            return original_response(handler, current, data)
+
+        current = EightClient('a', 'b', transport)
+        current.discover()
+        with ThreadPoolExecutor(max_workers=2) as pool, patch.object(server, 'client', current), \
+                patch.object(server.Handler, 'command_response', command_response):
+            first = pool.submit(self.json_request, 'POST', '/api/level', {'side': 'left', 'level': 10})
+            try:
+                self.assertTrue(first_readback.wait(2))
+                second = pool.submit(self.json_request, 'POST', '/api/level', {'side': 'left', 'level': 20})
+                self.assertTrue(second_arrived.wait(2))
+                self.assertFalse(second_write.wait(0.2))
+            finally:
+                release_readback.set()
+            for request, level in [(first, 10), (second, 20)]:
+                status, data = request.result(2)
+                self.assertEqual(status, 200)
+                self.assertEqual(data['pod_name'], 'Pod 4')
+                self.assertEqual(data['sides'][0]['target'], level)
     def test_host_validation_blocks_dns_rebinding(self):
         self.assertFalse(server.valid_host('attacker.example:8787'))
         self.assertTrue(server.valid_host('192.168.1.2:8787'))
