@@ -29,7 +29,7 @@ From this folder, run the following once to enable backend startup from the inst
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install-pwa-launcher.ps1
 ```
 
-Open **d8sleep** from either shortcut. The launcher starts the Python backend in the background if needed, then opens the installed app in its existing browser profile. If the browser recreates the shortcuts after an update or reinstall, run the command again. To restore the browser's original shortcut targets, append `-Restore` to the command.
+Open **d8sleep** from either shortcut. The launcher starts the Python backend in the background if needed, then opens the installed app in its existing browser profile. Run the command again to migrate shortcuts configured by an older version, or if the browser recreates them after an update or reinstall. To restore the browser's original shortcut targets, append `-Restore` to the command.
 
 ## Sleep session archive
 

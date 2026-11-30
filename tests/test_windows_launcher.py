@@ -1,0 +1,292 @@
+import base64
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def encoded(text):
+    return base64.b64encode(text.encode()).decode('ascii')
+
+
+@contextmanager
+def manifest_server(name='d8sleep'):
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path != '/manifest.webmanifest':
+                self.send_error(404)
+                return
+            content = json.dumps({'name': name, 'id': '/'}).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/manifest+json')
+            self.send_header('Content-Length', str(len(content)))
+            self.end_headers()
+            self.wfile.write(content)
+
+        def log_message(self, *_):
+            pass
+
+    with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            yield server.server_port
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+@unittest.skipUnless(sys.platform == 'win32', 'Windows launcher and shortcuts')
+class WindowsLauncherTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.project = Path(temp.name) / 'disposable checkout'
+        self.project.mkdir()
+        for name in ('app-control.ps1', 'install-pwa-launcher.ps1', 'launch-pwa.vbs'):
+            shutil.copy2(ROOT / name, self.project / name)
+        system = Path(os.environ['SystemRoot']) / 'System32'
+        self.wscript = system / 'wscript.exe'
+        self.powershell = system / 'WindowsPowerShell' / 'v1.0' / 'powershell.exe'
+        self.env = {key: value for key, value in os.environ.items() if key.upper() != 'PORT'}
+
+    def run_hidden(self, arguments, *, env=None):
+        return subprocess.run(
+            arguments, cwd=self.project, env=self.env if env is None else env,
+            creationflags=subprocess.CREATE_NO_WINDOW, capture_output=True, encoding='utf-8',
+            errors='replace', timeout=25, check=False,
+        )
+
+    def run_ps(self, command, *, env=None, success=True):
+        result = self.run_hidden([
+            str(self.powershell), '-NoLogo', '-NoProfile', '-NonInteractive',
+            '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-Command',
+            "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); " + command,
+        ], env=env)
+        if success:
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result
+
+    def install(self, restore=False):
+        command = "& .\\install-pwa-launcher.ps1 -ShortcutRoot (Join-Path $PWD.Path 'shortcuts')"
+        return self.run_ps(command + (' -Restore' if restore else ''))
+
+    def require_script_host(self):
+        check = self.project / 'check.vbs'
+        check.write_text('WScript.Quit 0\n', encoding='ascii')
+        result = self.run_hidden([str(self.wscript.with_name('cscript.exe')), '//B', '//Nologo', str(check)])
+        if result.returncode != 0:
+            self.skipTest(f'Windows Script Host unavailable: {(result.stdout + result.stderr).strip()}')
+
+    def shortcuts(self):
+        return json.loads(self.run_ps(r"""
+            $shell = New-Object -ComObject WScript.Shell
+            $result = @{}
+            Get-ChildItem -LiteralPath .\shortcuts -Recurse -File | ForEach-Object {
+                $link = $shell.CreateShortcut($_.FullName)
+                $result[$_.Directory.Name] = @($link.TargetPath, $link.Arguments, $link.Description)
+            }
+            $result | ConvertTo-Json -Compress
+        """).stdout)
+
+    def test_shortcuts_install_migrate_remain_idempotent_and_restore(self):
+        args = '  --profile-directory="Profile 1"  --app-id=' + 'a' * 32 + ' --flag="café \\"quoted\\" %TEMP%"  '
+        browser = self.project / 'chrome_proxy.exe'
+        browser.touch()
+        legacy_prefix = (
+            f'-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass '
+            f'-File "{self.project / "app-control.ps1"}" launch -BrowserPath '
+        )
+        targets = {
+            'fresh': [str(browser), args],
+            'legacy': [str(self.powershell), f'{legacy_prefix}"{browser}" -BrowserArgumentsBase64 {encoded(args)}'],
+            'unrelated': [str(browser), '--profile-directory="Profile 1"'],
+        }
+        (self.project / 'links.json').write_text(json.dumps(targets), encoding='utf-8')
+        self.run_ps(r"""
+            $shell = New-Object -ComObject WScript.Shell
+            $fixtures = Get-Content -LiteralPath .\links.json -Raw -Encoding UTF8 | ConvertFrom-Json
+            foreach ($fixture in $fixtures.PSObject.Properties) {
+                $folder = New-Item -ItemType Directory -Path (Join-Path $PWD.Path ('shortcuts\' + $fixture.Name))
+                $link = $shell.CreateShortcut((Join-Path $folder.FullName 'd8sleep.lnk'))
+                $link.TargetPath = $fixture.Value[0]
+                $link.Arguments = $fixture.Value[1]
+                $link.Description = $fixture.Name
+                $link.Save()
+            }
+        """)
+        before = self.shortcuts()
+        self.assertEqual(before['fresh'][1], args)
+        self.install(restore=True)
+        restored_legacy = self.shortcuts()
+        self.assertEqual(restored_legacy['legacy'], [str(browser), args, 'legacy'])
+        self.assertEqual(restored_legacy['fresh'], before['fresh'])
+
+        # Re-create the legacy link so install exercises the migration path too.
+        self.run_ps(r"""
+            $shell = New-Object -ComObject WScript.Shell
+            $fixtures = Get-Content -LiteralPath .\links.json -Raw -Encoding UTF8 | ConvertFrom-Json
+            $link = $shell.CreateShortcut((Join-Path $PWD.Path 'shortcuts\legacy\d8sleep.lnk'))
+            $link.TargetPath = $fixtures.legacy[0]
+            $link.Arguments = $fixtures.legacy[1]
+            $link.Save()
+        """)
+        self.install()
+        installed = self.shortcuts()
+        expected = f'//B //Nologo "{self.project / "launch-pwa.vbs"}" {encoded(str(browser))} {encoded(args)}'
+        for name in ('fresh', 'legacy'):
+            self.assertEqual(Path(installed[name][0]), self.wscript)
+            self.assertEqual(installed[name][1:], [expected, name])
+        self.assertEqual(installed['unrelated'], before['unrelated'])
+        self.assertEqual(self.install().stdout.count('Already configured'), 2)
+        self.assertEqual(self.shortcuts(), installed)
+        self.install(restore=True)
+        self.assertEqual(self.shortcuts(), restored_legacy)
+
+    def test_wscript_dispatches_encoded_arguments_to_its_own_checkout(self):
+        self.require_script_host()
+        (self.project / 'app-control.ps1').write_text(r"""
+param($Action, $BrowserPathBase64, $BrowserArgumentsBase64)
+[IO.File]::WriteAllLines((Join-Path $PSScriptRoot 'captured.txt'),
+    [string[]]@($Action, $BrowserPathBase64, $BrowserArgumentsBase64))
+""", encoding='ascii')
+        browser = encoded(r'C:\Browser %TEMP%\msedge_proxy.exe')
+        arguments = encoded('--profile-directory="Profile 1" %TEMP%')
+        result = self.run_hidden([
+            str(self.wscript), '//B', '//Nologo', str(self.project / 'launch-pwa.vbs'), browser, arguments,
+        ])
+        self.assertEqual(result.returncode, 0)
+        capture = self.project / 'captured.txt'
+        deadline = time.monotonic() + 10
+        while not capture.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual(capture.read_text(encoding='utf-8').splitlines(), ['launch', browser, arguments])
+
+    def python_sentinel(self):
+        local = self.project / 'fake-local'
+        candidates = local / 'Python' / 'bin'
+        candidates.mkdir(parents=True)
+        self.run_ps(r"""
+            Add-Type -OutputAssembly (Join-Path $PWD.Path 'fake-local\Python\bin\python.exe') `
+                -OutputType WindowsApplication -TypeDefinition @'
+using System;
+using System.IO;
+public static class PythonSentinel {
+    public static int Main(string[] args) {
+        File.AppendAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "starts.txt"), args[0] + "\n");
+        return args[0] == "-c" ? 0 : 17;
+    }
+}
+'@
+        """)
+        self.env['LOCALAPPDATA'] = str(local)
+        return candidates / 'starts.txt'
+
+    def test_ready_launch_starts_no_python_processes(self):
+        self.require_script_host()
+        starts = self.python_sentinel()
+        (self.project / 'capture.vbs').write_text(r"""
+Dim fso, output
+Set fso = CreateObject("Scripting.FileSystemObject")
+Set output = fso.CreateTextFile(fso.BuildPath(fso.GetParentFolderName(WScript.ScriptFullName), "browser.txt"), True, True)
+output.WriteLine WScript.Arguments(0)
+output.WriteLine WScript.Arguments(1)
+output.Close
+""", encoding='ascii')
+        with manifest_server() as port:
+            (self.project / '.env').write_text('PORT=malformed', encoding='utf-8')
+            digits = ''.join(chr(ord(digit) + 0xFF10 - ord('0')) for digit in str(port))
+            self.env['PORT'] = '+' + '_'.join(digits)
+            arguments = f'//B //Nologo "{self.project / "capture.vbs"}" "Profile 2" "café %TEMP%"'
+            result = self.run_ps(
+                "function New-Object { throw 'Unexpected launcher error dialog' }; "
+                f"& .\\app-control.ps1 launch -BrowserPathBase64 {encoded(str(self.wscript))} "
+                f"-BrowserArgumentsBase64 {encoded(arguments)}"
+            )
+            self.assertIn('d8sleep is already running.', result.stdout)
+        capture = self.project / 'browser.txt'
+        deadline = time.monotonic() + 10
+        while not capture.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual(capture.read_text(encoding='utf-16').splitlines(), ['Profile 2', 'café %TEMP%'])
+        self.assertFalse(starts.exists(), f'Unexpected Python starts: {starts.read_text() if starts.exists() else ""}')
+        self.assertFalse((self.project / '.d8sleep.pid').exists())
+
+    def test_port_file_precedence_and_child_exit(self):
+        starts = self.python_sentinel()
+        with manifest_server() as port:
+            (self.project / '.env').write_text(f"# PORT=1\n port = \"'{port}'\"\nPORT=2", encoding='utf-8-sig')
+            ready = self.run_ps(r'& .\app-control.ps1 start')
+            self.assertIn(f'http://localhost:{port}', ready.stdout)
+            for value in ('', 'invalid', '0', '65536'):
+                with self.subTest(port=value):
+                    result = self.run_ps(r'& .\app-control.ps1 start', env={**self.env, 'PORT': value}, success=False)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn('Set PORT to a number from 1 to 65535', result.stderr)
+            self.assertFalse(starts.exists())
+
+        with manifest_server(name='other service') as port:
+            result = self.run_ps(r'& .\app-control.ps1 start', env={**self.env, 'PORT': str(port)}, success=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('exited before it was ready', result.stderr)
+        self.assertEqual(starts.read_text().splitlines(), ['-c', '-u'])
+        self.assertFalse((self.project / '.d8sleep.pid').exists())
+
+    def test_cold_start_waits_for_the_manifest_before_recording_the_pid(self):
+        with socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            port = listener.getsockname()[1]
+        self.env['PORT'] = str(port)
+        self.env['PATH'] = str(Path(sys.executable).parent) + os.pathsep + self.env['PATH']
+        (self.project / 'server.py').write_text(r"""
+import os
+import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path != '/manifest.webmanifest':
+            self.send_error(404)
+            return
+        body = b'{"name":"d8sleep","id":"/"}'
+        Path('manifest-served').touch()
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/manifest+json')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+time.sleep(2.5)
+deadline = time.monotonic() + 15
+with HTTPServer(('127.0.0.1', int(os.environ['PORT'])), Handler) as server:
+    server.timeout = 0.2
+    while not Path('stop-fixture').exists() and time.monotonic() < deadline:
+        server.handle_request()
+Path('fixture-stopped').touch()
+""", encoding='ascii')
+        stopped = self.project / 'fixture-stopped'
+        try:
+            result = self.run_ps(r'& .\app-control.ps1 start')
+            self.assertTrue((self.project / 'manifest-served').exists())
+            pid = int((self.project / '.d8sleep.pid').read_text(encoding='ascii'))
+            self.assertIn(f'd8sleep started (PID {pid}).', result.stdout)
+        finally:
+            (self.project / 'stop-fixture').touch()
+            deadline = time.monotonic() + 4
+            while not stopped.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)

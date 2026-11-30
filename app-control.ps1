@@ -1,7 +1,8 @@
 param(
     [Parameter(Mandatory=$true)][ValidateSet('start','stop','launch','ui')][string]$Action,
     [string]$BrowserPath,
-    [string]$BrowserArgumentsBase64
+    [string]$BrowserArgumentsBase64,
+    [string]$BrowserPathBase64
 )
 $ErrorActionPreference = 'Stop'
 $projectDir = $PSScriptRoot
@@ -19,82 +20,150 @@ function Get-ManagedServer {
     return $null
 }
 
-function Get-ServerUrl {
-    $startupLine = Get-Content -LiteralPath $logPath -TotalCount 1 -ErrorAction SilentlyContinue
-    if ($startupLine -match '^d8sleep: (http://localhost:[0-9]+) ') { return $Matches[1] }
-    return 'http://localhost:8787'
-}
-
 function Find-Python {
     $candidates = @((Join-Path $env:LOCALAPPDATA 'Python\bin\python.exe'))
     $candidates += @(Get-Command python.exe -All -ErrorAction SilentlyContinue | ForEach-Object { $_.Source })
-    $python = $null
     foreach ($candidate in ($candidates | Select-Object -Unique)) {
         if (-not (Test-Path -LiteralPath $candidate)) { continue }
+        $probe = $null
         try {
-            $version = & $candidate -c 'import sys; print(int(sys.version_info >= (3, 10)))' 2>$null
-            if ($LASTEXITCODE -eq 0 -and $version -eq '1') { $python = $candidate; break }
-        } catch { continue }
-    }
-    if (-not $python) { throw 'Python 3.10 or newer was not found. Install Python and try again.' }
-    return $python
-}
-
-function Get-ConfiguredPort([string]$Python) {
-    Push-Location -LiteralPath $projectDir
-    try {
-        $value = & $Python -c "import os, server; server.load_env(); print(os.getenv('PORT', '8787'))"
-        $port = 0
-        if ($LASTEXITCODE -ne 0 -or -not [int]::TryParse($value, [ref]$port) -or $port -lt 1 -or $port -gt 65535) {
-            throw 'Set PORT to a number from 1 to 65535, or leave it unset to use 8787.'
+            $startInfo = [Diagnostics.ProcessStartInfo]::new($candidate)
+            $startInfo.Arguments = '-c "import sys; sys.exit(int(sys.version_info < (3, 10)))"'
+            $startInfo.UseShellExecute = $false
+            $startInfo.CreateNoWindow = $true
+            $startInfo.RedirectStandardOutput = $true
+            $startInfo.RedirectStandardError = $true
+            $probe = [Diagnostics.Process]::Start($startInfo)
+            if (-not $probe.WaitForExit(3000)) {
+                $probe.Kill()
+                continue
+            }
+            if ($probe.ExitCode -eq 0) { return $candidate }
+        } catch {
+            continue
+        } finally {
+            if ($probe) { $probe.Dispose() }
         }
-        return $port
-    } finally {
-        Pop-Location
     }
+    throw 'Python 3.10 or newer was not found. Install Python and try again.'
 }
 
-function Test-ServerReady([int]$Port) {
+function Get-ConfiguredPort {
+    $value = [Environment]::GetEnvironmentVariable('PORT')
+    # Windows PowerShell's .NET getter returns null for empty inherited values.
+    if ($null -eq $value -and [Environment]::GetEnvironmentVariables().Keys -contains 'PORT') {
+        $value = ''
+    }
+    $envPath = Join-Path $projectDir '.env'
+    if ($null -eq $value -and [IO.File]::Exists($envPath)) {
+        # config.load_env reads UTF-8 with an optional BOM and keeps the first value.
+        $utf8 = [Text.UTF8Encoding]::new($false, $true)
+        $text = $utf8.GetString([IO.File]::ReadAllBytes($envPath))
+        if ($text.StartsWith([string][char]0xFEFF, [StringComparison]::Ordinal)) { $text = $text.Substring(1) }
+        foreach ($line in ($text -split '\r\n|[\n\r\x0B\x0C\x1C-\x1E\x85\u2028\u2029]')) {
+            $parts = $line.Trim() -split '=', 2
+            if ($parts.Count -eq 2 -and $parts[0].Trim() -eq 'PORT') {
+                $value = $parts[1].Trim().Trim('"').Trim("'")
+                break
+            }
+        }
+    }
+    if ($null -eq $value) { return 8787 }
+
+    # Python int accepts Unicode decimal digits and underscores between digits.
+    $digits = [regex]::Replace($value.Trim(), '\p{Nd}|[\uD800-\uDBFF][\uDC00-\uDFFF]', {
+        param($digit)
+        $number = [Globalization.CharUnicodeInfo]::GetDecimalDigitValue($digit.Value, 0)
+        if ($number -lt 0) { return $digit.Value }
+        return [string]$number
+    })
+    $port = 0
+    if ($digits -notmatch '^[+-]?[0-9](?:_?[0-9])*\z' -or
+        -not [int]::TryParse($digits.Replace('_', ''), [Globalization.NumberStyles]::AllowLeadingSign,
+            [Globalization.CultureInfo]::InvariantCulture, [ref]$port) -or $port -lt 1 -or $port -gt 65535) {
+        throw 'Set PORT to a number from 1 to 65535, or leave it unset to use 8787.'
+    }
+    return $port
+}
+
+function Test-ServerReady([int]$Port, [int]$TimeoutMs = 1000) {
+    $handler = [Net.Http.HttpClientHandler]::new()
+    $handler.UseProxy = $false
+    $handler.AllowAutoRedirect = $false
+    $http = [Net.Http.HttpClient]::new($handler)
+    $http.Timeout = [TimeSpan]::FromMilliseconds($TimeoutMs)
+    $http.MaxResponseContentBufferSize = 64KB
     $response = $null
-    $reader = $null
     try {
-        $request = [Net.WebRequest]::Create("http://127.0.0.1:$Port/manifest.webmanifest")
-        $request.Proxy = $null
-        $request.AllowAutoRedirect = $false
-        $request.Timeout = 1000
-        $request.ReadWriteTimeout = 1000
-        $response = $request.GetResponse()
-        if ($response.StatusCode -ne 200 -or $response.ContentType -ne 'application/manifest+json') {
+        $response = $http.GetAsync("http://127.0.0.1:$Port/manifest.webmanifest").GetAwaiter().GetResult()
+        if ($response.StatusCode -ne 200 -or $response.Content.Headers.ContentType.MediaType -ne 'application/manifest+json') {
             return $false
         }
-        $reader = New-Object IO.StreamReader($response.GetResponseStream())
-        $manifest = $reader.ReadToEnd() | ConvertFrom-Json
-        return $manifest.name -eq 'd8sleep' -and $manifest.id -eq '/'
+        $manifest = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult() | ConvertFrom-Json
+        return $manifest.name -is [string] -and $manifest.name -ceq 'd8sleep' -and
+            $manifest.id -is [string] -and $manifest.id -ceq '/'
     } catch {
         return $false
     } finally {
-        if ($reader) { $reader.Dispose() }
         if ($response) { $response.Dispose() }
+        $http.Dispose()
     }
 }
 
-function Start-Server([string]$Python) {
-    $existing = Get-ManagedServer
-    if ($existing) {
-        Write-Host "d8sleep is already running (PID $($existing.ProcessId))."
-        Write-Host (Get-ServerUrl)
+function Wait-ServerReady([int]$Port, [Diagnostics.Process]$Process) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $deadlineMs = 10000
+    while (($remaining = $deadlineMs - $clock.ElapsedMilliseconds) -gt 0) {
+        if ($Process.HasExited) { break }
+        if (Test-ServerReady $Port ([Math]::Min(1000, $remaining))) {
+            if (-not $Process.HasExited) { return }
+            break
+        }
+        $remaining = $deadlineMs - $clock.ElapsedMilliseconds
+        if ($remaining -gt 0) { Start-Sleep -Milliseconds ([Math]::Min(250, $remaining)) }
+    }
+    if ($Process.HasExited) {
+        throw "d8sleep exited before it was ready on localhost:${Port}. Check $errPath; the port may already be in use."
+    }
+    throw "d8sleep did not respond on localhost:${Port}. Check $errPath."
+}
+
+function Start-Server([int]$Port) {
+    if (Test-ServerReady $Port) {
+        Write-Host 'd8sleep is already running.'
+        Write-Host "http://localhost:$Port"
         return
     }
+    $existing = Get-ManagedServer
+    if ($existing) {
+        $existingProcess = Get-Process -Id $existing.ProcessId -ErrorAction SilentlyContinue
+        if ($existingProcess) {
+            try {
+                Wait-ServerReady $Port $existingProcess
+                Write-Host "d8sleep is already running (PID $($existingProcess.Id))."
+                Write-Host "http://localhost:$Port"
+                return
+            } finally {
+                $existingProcess.Dispose()
+            }
+        }
+    }
     Write-Host 'Starting d8sleep...'
-    if (-not $Python) { $Python = Find-Python }
+    $python = Find-Python
     if (Test-Path -LiteralPath $pidPath) { Remove-Item -LiteralPath $pidPath -Force }
-    $process = Start-Process -FilePath $Python -ArgumentList @('-u', ('"' + $serverPath + '"')) -WorkingDirectory $projectDir -WindowStyle Hidden -RedirectStandardOutput $logPath -RedirectStandardError $errPath -PassThru
-    Start-Sleep -Seconds 2
-    $process.Refresh()
-    if ($process.HasExited) { throw "d8sleep failed to start. Check .d8sleep-server-error.log; the port may already be in use." }
-    Set-Content -LiteralPath $pidPath -Value $process.Id -Encoding ascii
-    Write-Host "d8sleep started (PID $($process.Id))."
-    Write-Host (Get-ServerUrl)
+    $process = Start-Process -FilePath $python -ArgumentList @('-u', ('"' + $serverPath + '"')) `
+        -WorkingDirectory $projectDir -WindowStyle Hidden -RedirectStandardOutput $logPath -RedirectStandardError $errPath -PassThru
+    try {
+        Wait-ServerReady $Port $process
+        Set-Content -LiteralPath $pidPath -Value $process.Id -Encoding ascii
+        Write-Host "d8sleep started (PID $($process.Id))."
+        Write-Host "http://localhost:$Port"
+    } catch {
+        if (-not $process.HasExited) { Stop-Process -InputObject $process -Force -ErrorAction SilentlyContinue }
+        throw
+    } finally {
+        $process.Dispose()
+    }
 }
 
 function Stop-Server {
@@ -125,8 +194,15 @@ try {
         return
     }
 
-    # Serialize starts from the desktop shortcut, Start menu and batch files.
-    $mutex = New-Object System.Threading.Mutex($false, 'Local\d8sleep-app-control')
+    if ($Action -ne 'stop') { Add-Type -AssemblyName System.Net.Http }
+    # Serialize starts and stops for this checkout.
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $pathHash = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($projectDir.ToUpperInvariant())))
+    } finally {
+        $sha.Dispose()
+    }
+    $mutex = [Threading.Mutex]::new($false, "Local\d8sleep-app-control-$pathHash")
     $locked = $false
     try {
         try {
@@ -138,22 +214,14 @@ try {
 
         switch ($Action) {
             'stop' { Stop-Server }
-            'start' { Start-Server }
+            'start' { Start-Server (Get-ConfiguredPort) }
             'launch' {
+                if ($BrowserPathBase64) {
+                    $BrowserPath = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($BrowserPathBase64))
+                }
                 if (-not $BrowserPath -or -not $BrowserArgumentsBase64) { throw 'The PWA shortcut is incomplete.' }
                 $browserArguments = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($BrowserArgumentsBase64))
-                $python = Find-Python
-                $port = Get-ConfiguredPort $python
-                if (-not (Test-ServerReady $port)) {
-                    Start-Server $python
-                    $deadline = [DateTime]::UtcNow.AddSeconds(10)
-                    while (-not (Test-ServerReady $port)) {
-                        if ([DateTime]::UtcNow -ge $deadline) {
-                            throw "d8sleep did not respond on localhost:${port}. Check $errPath."
-                        }
-                        Start-Sleep -Milliseconds 250
-                    }
-                }
+                Start-Server (Get-ConfiguredPort)
             }
         }
     } finally {

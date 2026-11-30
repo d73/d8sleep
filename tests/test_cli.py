@@ -90,6 +90,19 @@ class CliTests(unittest.TestCase):
             open_ui.assert_called_once_with()
             load_env.assert_not_called()
 
+    def test_open_ui_runs_powershell_in_a_hidden_process(self):
+        with (
+            patch('pod.sys.platform', 'win32'),
+            patch('pod.subprocess.CREATE_NO_WINDOW', 0x08000000, create=True),
+            patch('pod.subprocess.run') as run,
+        ):
+            run.return_value.returncode = 0
+            self.assertEqual(pod.open_ui(), 0)
+        run.assert_called_once_with([
+            'powershell.exe', '-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass',
+            '-File', str(pod.ROOT / 'app-control.ps1'), 'ui',
+        ], creationflags=0x08000000)
+
     def test_combined_command_reports_either_failure(self):
         with patch('pod.open_ui', return_value=2) as open_ui:
             self.assertEqual(pod.main(['status', 'ui']), 2)

@@ -4,8 +4,8 @@ import math
 import os
 import subprocess
 import sys
+from config import ROOT, load_env
 from eight import EightClient, ApiError
-from server import ROOT, load_env
 
 def level_value(value):
     try:
@@ -58,9 +58,9 @@ def open_ui():
         return 1
     try:
         return subprocess.run([
-            'powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass',
+            'powershell.exe', '-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass',
             '-File', str(ROOT / 'app-control.ps1'), 'ui',
-        ]).returncode
+        ], creationflags=subprocess.CREATE_NO_WINDOW).returncode
     except OSError as exc:
         print(f'Could not open d8sleep: {exc}', file=sys.stderr)
         return 1
