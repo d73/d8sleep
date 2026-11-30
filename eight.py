@@ -6,9 +6,10 @@ import re
 from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
-import tempfile
 import time
 from urllib import request, error, parse
+
+from fsutil import atomic_write_json
 
 AUTH = 'https://auth-api.8slp.net/v1/tokens'
 CLIENT = 'https://client-api.8slp.net/v1'
@@ -234,20 +235,12 @@ class EightClient:
                     continue
             except (OSError, ValueError):
                 pass
-            temp = None
             try:
-                handle, temp = tempfile.mkstemp(dir=self.archive_dir, suffix='.tmp')
-                with os.fdopen(handle, 'w', encoding='utf-8') as out:
-                    json.dump(record, out, ensure_ascii=False, indent=2, allow_nan=False)
-                    out.write('\n')
-                os.replace(temp, path)
+                atomic_write_json(
+                    path, record, ensure_ascii=False, indent=2, allow_nan=False, trailing_newline=True
+                )
             except (OSError, ValueError, TypeError):
                 logging.warning('Could not save a sleep session; live data is still available.')
-                if temp is not None:
-                    try:
-                        os.unlink(temp)
-                    except OSError:
-                        pass
 
     def _daily_scores(self, uid, intervals, timestamp):
         """Sleep scores come from /trends (per day, keyed by the day's main session); /intervals reports 0."""
