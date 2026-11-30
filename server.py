@@ -3,15 +3,15 @@ import json
 import os
 import re
 import socket
-import tempfile
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import RLock, Thread
 from urllib.parse import urlsplit, parse_qs
+from config import ROOT, load_env
 from eight import EightClient, ApiError
+from fsutil import atomic_write_json
 
-ROOT = Path(__file__).resolve().parent
 lock = RLock()
 PREFS_PATH = ROOT / 'data' / 'prefs.json'
 IDLE_PATH = ROOT / 'data' / 'idle.json'
@@ -70,16 +70,6 @@ class IdleServer(ThreadingHTTPServer):
             self.idle_stop.set()
             watcher.join()
             self.server_close()
-
-def load_env():
-    path = ROOT / '.env'
-    if path.exists():
-        for line in path.read_text(encoding='utf-8-sig').splitlines():
-            line = line.strip()
-            if line and not line.startswith('#') and '=' in line:
-                key, value = line.split('=', 1)
-                os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
-
 def loopback(address):
     try:
         return ipaddress.ip_address(address).is_loopback
@@ -155,17 +145,7 @@ def load_prefs(path=None):
 def save_prefs(prefs, path=None):
     path = Path(path or PREFS_PATH)
     path.parent.mkdir(parents=True, exist_ok=True)
-    handle, temp = tempfile.mkstemp(dir=path.parent, suffix='.tmp')
-    try:
-        with os.fdopen(handle, 'w', encoding='utf-8') as out:
-            json.dump(prefs, out)
-        os.replace(temp, path)
-    except BaseException:
-        try:
-            os.unlink(temp)
-        except OSError:
-            pass
-        raise
+    atomic_write_json(path, prefs)
 
 def valid_host(host):
     try:
