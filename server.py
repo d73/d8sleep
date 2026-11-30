@@ -70,6 +70,7 @@ class IdleServer(ThreadingHTTPServer):
             self.idle_stop.set()
             watcher.join()
             self.server_close()
+
 def loopback(address):
     try:
         return ipaddress.ip_address(address).is_loopback
