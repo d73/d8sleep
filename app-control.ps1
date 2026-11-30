@@ -8,7 +8,6 @@ $ErrorActionPreference = 'Stop'
 $projectDir = $PSScriptRoot
 $serverPath = Join-Path $projectDir 'server.py'
 $pidPath = Join-Path $projectDir '.d8sleep.pid'
-$logPath = Join-Path $projectDir '.d8sleep-server.log'
 $errPath = Join-Path $projectDir '.d8sleep-server-error.log'
 
 function Get-ManagedServer {
@@ -151,8 +150,8 @@ function Start-Server([int]$Port) {
     Write-Host 'Starting d8sleep...'
     $python = Find-Python
     if (Test-Path -LiteralPath $pidPath) { Remove-Item -LiteralPath $pidPath -Force }
-    $process = Start-Process -FilePath $python -ArgumentList @('-u', ('"' + $serverPath + '"')) `
-        -WorkingDirectory $projectDir -WindowStyle Hidden -RedirectStandardOutput $logPath -RedirectStandardError $errPath -PassThru
+    $process = Start-Process -FilePath $python -ArgumentList @('-u', ('"' + $serverPath + '"'), '--managed-logs') `
+        -WorkingDirectory $projectDir -WindowStyle Hidden -PassThru
     try {
         Wait-ServerReady $Port $process
         Set-Content -LiteralPath $pidPath -Value $process.Id -Encoding ascii

@@ -234,7 +234,7 @@ output.Close
                 with self.subTest(port=value):
                     result = self.run_ps(r'& .\app-control.ps1 start', env={**self.env, 'PORT': value}, success=False)
                     self.assertNotEqual(result.returncode, 0)
-                    self.assertIn('Set PORT to a number from 1 to 65535', result.stderr)
+                self.assertIn('Set PORT to a number from 1 to 65535', ' '.join(result.stderr.split()))
             self.assertFalse(starts.exists())
 
         with manifest_server(name='other service') as port:
@@ -290,3 +290,72 @@ Path('fixture-stopped').touch()
             deadline = time.monotonic() + 4
             while not stopped.exists() and time.monotonic() < deadline:
                 time.sleep(0.05)
+
+    def test_managed_restart_keeps_logs_and_archives_old_sessions_at_startup(self):
+        for name in ('eight.py', 'config.py', 'fsutil.py', 'retention.py'):
+            shutil.copy2(ROOT / name, self.project / name)
+        shutil.copy2(ROOT / 'server.py', self.project / 'app_server.py')
+        (self.project / 'server.py').write_text(r"""
+import sys
+import threading
+import time
+from pathlib import Path
+import app_server as server
+
+
+class FixtureServer(server.IdleServer):
+    def serve_until_idle(self):
+        def stop():
+            deadline = time.monotonic() + 15
+            while not Path('stop-fixture').exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.shutdown()
+
+        threading.Thread(target=stop, daemon=True).start()
+        super().serve_until_idle()
+
+
+server.IdleServer = FixtureServer
+server.main(managed_logs='--managed-logs' in sys.argv[1:])
+print('fixture shutdown', file=sys.stderr)
+Path('fixture-stopped').touch()
+""", encoding='ascii')
+        shutil.copytree(ROOT / 'static', self.project / 'static')
+        self.env = {key: value for key, value in self.env.items() if not key.upper().startswith('EIGHT_')}
+        self.env['PATH'] = str(Path(sys.executable).parent) + os.pathsep + self.env['PATH']
+        with socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            port = listener.getsockname()[1]
+        self.env['PORT'] = str(port)
+
+        out = self.project / '.d8sleep-server.log'
+        err = self.project / '.d8sleep-server-error.log'
+        out.write_bytes(b'Previous stdout\n')
+        err.write_bytes(b'Previous stderr\n')
+        sessions = self.project / 'data' / 'sessions'
+        sessions.mkdir(parents=True)
+        original = sessions / ('left-2024-01-01T000000Z-' + 'a' * 64 + '.json')
+        original.write_bytes(b'{"score": 84}')
+        for _ in range(2):
+            stop = self.project / 'stop-fixture'
+            stopped = self.project / 'fixture-stopped'
+            try:
+                self.assertIn('d8sleep started', self.run_ps(r'& .\app-control.ps1 start').stdout)
+                deadline = time.monotonic() + 4
+                while original.exists() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                self.assertFalse(original.exists())
+            finally:
+                stop.touch()
+                deadline = time.monotonic() + 5
+                while not stopped.exists() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                self.assertTrue(stopped.exists())
+                stop.unlink()
+                stopped.unlink()
+                (self.project / '.d8sleep.pid').unlink(missing_ok=True)
+
+        self.assertTrue((sessions.parent / 'archive' / 'sessions-2024.zip').exists())
+        self.assertTrue(out.read_bytes().startswith(b'Previous stdout\n'))
+        self.assertEqual(out.read_bytes().count(f'd8sleep: http://localhost:{port}'.encode()), 2)
+        self.assertEqual(err.read_bytes(), b'Previous stderr\nfixture shutdown\nfixture shutdown\n')
