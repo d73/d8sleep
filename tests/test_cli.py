@@ -3,8 +3,8 @@ import io
 import os
 import unittest
 from unittest.mock import patch
-import pod
-from eight import ApiError
+from src import pod
+from src.eight import ApiError
 
 class FakeClient:
     def __init__(self, *args):
@@ -21,7 +21,7 @@ class CliTests(unittest.TestCase):
         self.client = FakeClient()
         self.env = patch.dict(os.environ, {'EIGHT_EMAIL':'test', 'EIGHT_PASSWORD':'test'})
         self.env.start()
-        self.factory = patch('pod.EightClient', return_value=self.client)
+        self.factory = patch('src.pod.EightClient', return_value=self.client)
         self.factory.start()
         self.stdout = io.StringIO()
         self.output = contextlib.redirect_stdout(self.stdout); self.output.__enter__()
@@ -70,7 +70,7 @@ class CliTests(unittest.TestCase):
 
     def test_ui_combines_with_a_pod_action_in_any_position(self):
         for args in (['ui', 'left', '-5'], ['left', 'ui', '-5'], ['left', '-5', 'ui']):
-            with self.subTest(args=args), patch('pod.open_ui') as open_ui:
+            with self.subTest(args=args), patch('src.pod.open_ui') as open_ui:
                 self.client.calls.clear()
 
                 def check_action_completed():
@@ -82,7 +82,7 @@ class CliTests(unittest.TestCase):
                 open_ui.assert_called_once_with()
 
     def test_ui_only_skips_the_pod_and_invalid_commands_skip_ui(self):
-        with patch('pod.load_env') as load_env, patch('pod.open_ui', return_value=0) as open_ui:
+        with patch('src.pod.load_env') as load_env, patch('src.pod.open_ui', return_value=0) as open_ui:
             self.assertEqual(pod.main(['ui']), 0)
             for args in (['left', 'ui'], ['ui', 'ui'], ['ui', 'left', '11']):
                 with self.subTest(args=args), self.assertRaises(SystemExit):
@@ -92,22 +92,22 @@ class CliTests(unittest.TestCase):
 
     def test_open_ui_runs_powershell_in_a_hidden_process(self):
         with (
-            patch('pod.sys.platform', 'win32'),
-            patch('pod.subprocess.CREATE_NO_WINDOW', 0x08000000, create=True),
-            patch('pod.subprocess.run') as run,
+            patch('src.pod.sys.platform', 'win32'),
+            patch('src.pod.subprocess.CREATE_NO_WINDOW', 0x08000000, create=True),
+            patch('src.pod.subprocess.run') as run,
         ):
             run.return_value.returncode = 0
             self.assertEqual(pod.open_ui(), 0)
         run.assert_called_once_with([
             'powershell.exe', '-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass',
-            '-File', str(pod.ROOT / 'app-control.ps1'), 'ui',
+            '-File', str(pod.ROOT / 'scripts' / 'app-control.ps1'), 'ui',
         ], creationflags=0x08000000)
 
     def test_combined_command_reports_either_failure(self):
-        with patch('pod.open_ui', return_value=2) as open_ui:
+        with patch('src.pod.open_ui', return_value=2) as open_ui:
             self.assertEqual(pod.main(['status', 'ui']), 2)
             open_ui.assert_called_once_with()
-        with patch('pod.open_ui', return_value=0) as open_ui:
+        with patch('src.pod.open_ui', return_value=0) as open_ui:
             self.assertEqual(pod.main(['solo', 'status', 'ui']), 1)
             open_ui.assert_called_once_with()
 

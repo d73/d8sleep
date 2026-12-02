@@ -5,11 +5,27 @@ param(
     [string]$BrowserPathBase64
 )
 $ErrorActionPreference = 'Stop'
-$projectDir = $PSScriptRoot
-$serverPath = Join-Path $projectDir 'server.py'
-$entryPath = Join-Path $projectDir 'server-start.py'
-$pidPath = Join-Path $projectDir '.d8sleep.pid'
-$errPath = Join-Path $projectDir '.d8sleep-server-error.log'
+$projectDir = Split-Path -Parent $PSScriptRoot
+$serverPath = Join-Path $projectDir 'src\server.py'
+$entryPath = Join-Path $projectDir 'src\server-start.py'
+$legacyServerPath = Join-Path $projectDir 'server.py'
+$legacyEntryPath = Join-Path $projectDir 'server-start.py'
+$dataDir = Join-Path $projectDir 'data'
+$pidPath = Join-Path $dataDir 'd8sleep.pid'
+$legacyPidPath = Join-Path $projectDir '.d8sleep.pid'
+$errPath = Join-Path $dataDir 'logs\d8sleep-server-error.log'
+
+function Move-LegacyPid {
+    if (-not [IO.File]::Exists($legacyPidPath) -or (Test-Path -LiteralPath $pidPath)) { return }
+    try {
+        [void][IO.Directory]::CreateDirectory($dataDir)
+        [IO.File]::Move($legacyPidPath, $pidPath)
+    } catch {
+        if (-not (Test-Path -LiteralPath $pidPath) -and [IO.File]::Exists($legacyPidPath)) { throw }
+        return
+    }
+    Write-Host "Moved $legacyPidPath to $pidPath."
+}
 
 function Get-ManagedServer {
     if (-not (Test-Path -LiteralPath $pidPath)) { return $null }
@@ -17,7 +33,8 @@ function Get-ManagedServer {
     if (-not [int]::TryParse((Get-Content -LiteralPath $pidPath -Raw).Trim(), [ref]$idValue)) { return $null }
     $process = Get-CimInstance Win32_Process -Filter "ProcessId = $idValue"
     if ($process -and $process.CommandLine -and
-        ($process.CommandLine.Contains($entryPath) -or $process.CommandLine.Contains($serverPath)) -and
+        ($process.CommandLine.Contains($entryPath) -or $process.CommandLine.Contains($serverPath) -or
+         $process.CommandLine.Contains($legacyEntryPath) -or $process.CommandLine.Contains($legacyServerPath)) -and
         $process.Name -match '^python(w|3(\.\d+)?)?\.exe$') { return $process }
     return $null
 }
@@ -56,7 +73,8 @@ function Get-ConfiguredPort {
     if ($null -eq $value -and [Environment]::GetEnvironmentVariables().Keys -contains 'PORT') {
         $value = ''
     }
-    $envPath = Join-Path $projectDir '.env'
+    $envPath = Join-Path $projectDir 'config\.env'
+    if (-not (Test-Path -LiteralPath $envPath)) { $envPath = Join-Path $projectDir '.env' }
     if ($null -eq $value -and [IO.File]::Exists($envPath)) {
         # config.load_env reads UTF-8 with an optional BOM and keeps the first value.
         $utf8 = [Text.UTF8Encoding]::new($false, $true)
@@ -152,6 +170,7 @@ function Start-Server([int]$Port) {
     }
     Write-Host 'Starting d8sleep...'
     $python = Find-Python
+    [void][IO.Directory]::CreateDirectory($dataDir)
     if (Test-Path -LiteralPath $pidPath) { Remove-Item -LiteralPath $pidPath -Force }
     $process = Start-Process -FilePath $python -ArgumentList @('-u', ('"' + $entryPath + '"'), '--managed-logs') `
         -WorkingDirectory $projectDir -WindowStyle Hidden -PassThru
@@ -214,6 +233,7 @@ try {
         }
         if (-not $locked) { throw 'Timed out waiting for another d8sleep startup or shutdown.' }
 
+        Move-LegacyPid
         switch ($Action) {
             'stop' { Stop-Server }
             'start' { Start-Server (Get-ConfiguredPort) }

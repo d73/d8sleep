@@ -9,10 +9,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Lock, RLock, Thread
 from urllib.parse import urlsplit, parse_qs
-from config import ROOT, load_env
-from eight import EightClient, ApiError
-from fsutil import atomic_write_json
-from retention import (
+from .config import ROOT, load_env, log_directory, migrate_server_layout
+from .eight import EightClient, ApiError
+from .fsutil import atomic_write_json
+from .retention import (
     MAINTENANCE_INTERVAL, SESSION_SWEEP_INTERVAL, ServerLog, archive_old_sessions, expire_log_zips,
 )
 
@@ -238,7 +238,7 @@ class Handler(BaseHTTPRequestHandler):
     def with_client(self, operation):
         current = client
         if current is None:
-            return self.send(401, {'error': 'Set EIGHT_EMAIL and EIGHT_PASSWORD in .env and restart d8sleep.'})
+            return self.send(401, {'error': 'Set EIGHT_EMAIL and EIGHT_PASSWORD in config/.env and restart d8sleep.'})
         try:
             code, data = operation(current)
         except ApiError as exc:
@@ -344,11 +344,16 @@ class Handler(BaseHTTPRequestHandler):
 
 def main(*, managed_logs=False):
     global client
+    notices = migrate_server_layout()
+    log_dir = log_directory()
     logs = ()
     if managed_logs:
-        sys.stdout = ServerLog(ROOT / '.d8sleep-server.log', sys.stdout)
-        sys.stderr = ServerLog(ROOT / '.d8sleep-server-error.log', sys.stderr)
+        log_dir.mkdir(parents=True, exist_ok=True)
+        sys.stdout = ServerLog(log_dir / 'd8sleep-server.log', sys.stdout)
+        sys.stderr = ServerLog(log_dir / 'd8sleep-server-error.log', sys.stderr)
         logs = (sys.stdout, sys.stderr)
+    for notice in notices:
+        print(notice)
     load_env()
     if os.getenv('EIGHT_EMAIL') and os.getenv('EIGHT_PASSWORD'):
         client = EightClient(os.environ['EIGHT_EMAIL'], os.environ['EIGHT_PASSWORD'], archive_dir=SESSIONS_PATH)
@@ -361,7 +366,7 @@ def main(*, managed_logs=False):
             wall_time = time.time()
             for log in logs:
                 log.maintain(wall_time)
-            expire_log_zips(ROOT / 'logs', wall_time)
+            expire_log_zips(log_dir, wall_time)
         if now >= next_session_sweep:
             next_session_sweep = now + SESSION_SWEEP_INTERVAL
             if client is None:

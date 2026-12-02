@@ -7,8 +7,8 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
-from eight import APP, AUTH, CLIENT, ApiError, EightClient
-from fsutil import atomic_write_json
+from src.eight import APP, AUTH, CLIENT, ApiError, EightClient
+from src.fsutil import atomic_write_json
 
 
 WAIT = 5
@@ -27,7 +27,7 @@ def watch_join(event):
             event.set()
             return super().result(timeout)
 
-    return patch('eight.Future', NotifyingFuture)
+    return patch('src.eight.Future', NotifyingFuture)
 
 
 class FakeUpstream:
@@ -257,7 +257,7 @@ class ArchiveConcurrencyTests(unittest.TestCase):
         with (
             patch.object(Path, 'mkdir') as mkdir, patch.object(Path, 'iterdir') as index,
             patch.object(Path, 'read_text') as read, patch.object(Path, 'exists') as exists,
-            patch.object(Path, 'glob') as glob, patch('eight.atomic_write_json') as write,
+            patch.object(Path, 'glob') as glob, patch('src.eight.atomic_write_json') as write,
         ):
             self.client.session_biometrics('left')
             for operation in (mkdir, index, read, exists, glob, write):
@@ -281,7 +281,7 @@ class ArchiveConcurrencyTests(unittest.TestCase):
         self.assertEqual(corrected['score'], 88)
 
     def test_failed_archive_write_does_not_advance_persisted_identity(self):
-        with patch('eight.atomic_write_json', side_effect=PermissionError('fixture failure')) as write:
+        with patch('src.eight.atomic_write_json', side_effect=PermissionError('fixture failure')) as write:
             with self.assertLogs(level='WARNING'):
                 self.assertEqual(self.client.session_biometrics('left')['start'], ORIGINAL['ts'])
             write.assert_called_once()
@@ -292,7 +292,7 @@ class ArchiveConcurrencyTests(unittest.TestCase):
         self.fake.before = lambda method, url, *_: (
             {'intervals': [CORRECTED.copy()]} if url.endswith('/intervals') else None
         )
-        with patch('eight.atomic_write_json', side_effect=PermissionError('fixture failure')) as write:
+        with patch('src.eight.atomic_write_json', side_effect=PermissionError('fixture failure')) as write:
             with self.assertLogs(level='WARNING'):
                 self.client.session_biometrics('left')
             write.assert_called_once()
@@ -308,7 +308,7 @@ class ArchiveConcurrencyTests(unittest.TestCase):
                 barrier.wait()
 
         self.fake.before = trends
-        with patch('eight.atomic_write_json', wraps=atomic_write_json) as write, ThreadPoolExecutor(max_workers=2) as pool:
+        with patch('src.eight.atomic_write_json', wraps=atomic_write_json) as write, ThreadPoolExecutor(max_workers=2) as pool:
             requests = [pool.submit(self.client.session_biometrics, 'left') for _ in range(2)]
             for request in requests:
                 self.assertEqual(request.result(WAIT)['start'], ORIGINAL['ts'])

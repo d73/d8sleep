@@ -14,8 +14,8 @@ import time
 from types import MappingProxyType
 from urllib import request, error, parse
 
-from fsutil import atomic_write_json
-from retention import ZIP_ERRORS, archive_old_sessions, archived_session_names
+from .fsutil import atomic_write_json
+from .retention import ZIP_ERRORS, archive_old_sessions, archived_session_names
 
 AUTH = 'https://auth-api.8slp.net/v1/tokens'
 CLIENT = 'https://client-api.8slp.net/v1'

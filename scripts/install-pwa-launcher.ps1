@@ -8,15 +8,21 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $shell = New-Object -ComObject WScript.Shell
+$projectDir = Split-Path -Parent $PSScriptRoot
 $launcher = Join-Path $PSScriptRoot 'app-control.ps1'
 $shim = Join-Path $PSScriptRoot 'launch-pwa.vbs'
+$rootLauncher = Join-Path $projectDir 'app-control.ps1'
+$rootShim = Join-Path $projectDir 'launch-pwa.vbs'
 $powershell = (Get-Command powershell.exe -CommandType Application).Source
 $wscript = Join-Path ([Environment]::SystemDirectory) 'wscript.exe'
 $prefix = '//B //Nologo "' + $shim + '" '
+$rootPrefix = '//B //Nologo "' + $rootShim + '" '
 $base64Part = '[A-Za-z0-9+/]+={0,2}'
-$wrappedPattern = '^' + [regex]::Escape($prefix) + "(?<browser>$base64Part) (?<arguments>$base64Part)$"
-$legacyPrefix = '-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $launcher + '" launch -BrowserPath '
-$legacyPattern = '^' + [regex]::Escape($legacyPrefix) +
+$wrappedPattern = '^(?<prefix>' + [regex]::Escape($prefix) + '|' + [regex]::Escape($rootPrefix) +
+    ")(?<browser>$base64Part) (?<arguments>$base64Part)$"
+$legacyPrefix = '-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "'
+$launcherPaths = [regex]::Escape($launcher) + '|' + [regex]::Escape($rootLauncher)
+$legacyPattern = '^' + [regex]::Escape($legacyPrefix) + '(?:' + $launcherPaths + ')" launch -BrowserPath ' +
     '"(?<browser>[^"]+)" -BrowserArgumentsBase64 (?<arguments>' + $base64Part + ')$'
 $found = $false
 
@@ -27,7 +33,7 @@ foreach ($folder in ($ShortcutRoot | Select-Object -Unique)) {
         if ($shortcut.TargetPath -eq $wscript -and $shortcut.Arguments -match $wrappedPattern) {
             $browser = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($Matches.browser))
             $arguments = $Matches.arguments
-            if (-not $Restore) {
+            if (-not $Restore -and $Matches.prefix -eq $prefix) {
                 $found = $true
                 Write-Host "Already configured $($file.FullName)"
                 continue

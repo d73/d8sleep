@@ -4,8 +4,8 @@ import math
 import os
 import subprocess
 import sys
-from config import ROOT, load_env
-from eight import EightClient, ApiError
+from .config import ROOT, load_env
+from .eight import EightClient, ApiError
 
 def level_value(value):
     try:
@@ -59,7 +59,7 @@ def open_ui():
     try:
         return subprocess.run([
             'powershell.exe', '-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass',
-            '-File', str(ROOT / 'app-control.ps1'), 'ui',
+            '-File', str(ROOT / 'scripts' / 'app-control.ps1'), 'ui',
         ], creationflags=subprocess.CREATE_NO_WINDOW).returncode
     except OSError as exc:
         print(f'Could not open d8sleep: {exc}', file=sys.stderr)
@@ -69,7 +69,7 @@ def open_ui():
 def run_pod_action(side_arg, action, level):
     load_env()
     if not os.getenv('EIGHT_EMAIL') or not os.getenv('EIGHT_PASSWORD'):
-        print('Set EIGHT_EMAIL and EIGHT_PASSWORD in .env first.', file=sys.stderr)
+        print('Set EIGHT_EMAIL and EIGHT_PASSWORD in config/.env first.', file=sys.stderr)
         return 1
     try:
         client = EightClient(os.environ['EIGHT_EMAIL'], os.environ['EIGHT_PASSWORD'])

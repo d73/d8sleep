@@ -11,6 +11,8 @@ from threading import Lock
 from uuid import uuid4
 from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile
 
+from .config import LOG_ZIP_NAME
+
 LOG_MAX_BYTES = 10 * 1024 * 1024
 LOG_MAX_AGE = timedelta(days=7).total_seconds()
 LOG_ZIP_MAX_AGE = timedelta(days=30).total_seconds()
@@ -22,9 +24,6 @@ SESSION_NAME = re.compile(
     r'(left|right|solo)-(\d{4}-\d{2}-\d{2}T\d{6}Z)-([0-9a-f]{64})\.json'
 )
 SESSION_ZIP_NAME = re.compile(r'sessions-\d{4}\.zip')
-LOG_ZIP_NAME = re.compile(
-    r'd8sleep-server(?:-error)?-\d{8}T\d{12}Z-[0-9a-f]{32}\.zip'
-)
 LOG_START = b'# d8sleep log started at '
 ZIP_ERRORS = (OSError, ValueError, BadZipFile, RuntimeError, NotImplementedError)
 
@@ -141,7 +140,7 @@ class ServerLog(io.TextIOBase):
 
     def __init__(self, path, fallback=None):
         self.path = path
-        self.directory = path.parent / 'logs'
+        self.directory = path.parent
         self.fallback = fallback
         self.lock = Lock()
         self.start = None
@@ -231,7 +230,10 @@ class ServerLog(io.TextIOBase):
                 content = pending.read_bytes()
                 if destination.exists():
                     with ZipFile(destination) as archive:
-                        if archive.read(self.path.name) != content:
+                        name = self.path.name
+                        if name not in archive.namelist():
+                            name = f'.{name}'  # Archives from the root log layout.
+                        if name not in archive.namelist() or archive.read(name) != content:
                             continue
                 else:
                     publish_zip(destination, [(self.path.name, content)])

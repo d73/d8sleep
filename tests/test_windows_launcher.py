@@ -56,8 +56,16 @@ class WindowsLauncherTests(unittest.TestCase):
         self.addCleanup(self.cleanup_checkout, temp)
         self.project = Path(temp.name) / 'disposable checkout'
         self.project.mkdir()
-        for name in ('app-control.ps1', 'install-pwa-launcher.ps1', 'launch-pwa.vbs', 'server-start.py'):
-            shutil.copy2(ROOT / name, self.project / name)
+        self.scripts = self.project / 'scripts'
+        self.src = self.project / 'src'
+        self.logs = self.project / 'data' / 'logs'
+        self.pid_file = self.logs.parent / 'd8sleep.pid'
+        self.scripts.mkdir()
+        self.src.mkdir()
+        for name in ('app-control.ps1', 'install-pwa-launcher.ps1', 'launch-pwa.vbs'):
+            shutil.copy2(ROOT / 'scripts' / name, self.scripts / name)
+        for name in ('__init__.py', 'config.py', 'server-start.py'):
+            shutil.copy2(ROOT / 'src' / name, self.src / name)
         system = Path(os.environ['SystemRoot']) / 'System32'
         self.wscript = system / 'wscript.exe'
         self.powershell = system / 'WindowsPowerShell' / 'v1.0' / 'powershell.exe'
@@ -112,7 +120,7 @@ class WindowsLauncherTests(unittest.TestCase):
         return result
 
     def install(self, restore=False):
-        command = "& .\\install-pwa-launcher.ps1 -ShortcutRoot (Join-Path $PWD.Path 'shortcuts')"
+        command = "& .\\scripts\\install-pwa-launcher.ps1 -ShortcutRoot (Join-Path $PWD.Path 'shortcuts')"
         return self.run_ps(command + (' -Restore' if restore else ''))
 
     def require_script_host(self):
@@ -144,6 +152,10 @@ class WindowsLauncherTests(unittest.TestCase):
         targets = {
             'fresh': [str(browser), args],
             'legacy': [str(self.powershell), f'{legacy_prefix}"{browser}" -BrowserArgumentsBase64 {encoded(args)}'],
+            'legacy-shim': [
+                str(self.wscript),
+                f'//B //Nologo "{self.project / "launch-pwa.vbs"}" {encoded(str(browser))} {encoded(args)}',
+            ],
             'unrelated': [str(browser), '--profile-directory="Profile 1"'],
         }
         (self.project / 'links.json').write_text(json.dumps(targets), encoding='utf-8')
@@ -164,32 +176,35 @@ class WindowsLauncherTests(unittest.TestCase):
         self.install(restore=True)
         restored_legacy = self.shortcuts()
         self.assertEqual(restored_legacy['legacy'], [str(browser), args, 'legacy'])
+        self.assertEqual(restored_legacy['legacy-shim'], [str(browser), args, 'legacy-shim'])
         self.assertEqual(restored_legacy['fresh'], before['fresh'])
 
-        # Re-create the legacy link so install exercises the migration path too.
+        # Re-create the old links so install exercises both migrations too.
         self.run_ps(r"""
             $shell = New-Object -ComObject WScript.Shell
             $fixtures = Get-Content -LiteralPath .\links.json -Raw -Encoding UTF8 | ConvertFrom-Json
-            $link = $shell.CreateShortcut((Join-Path $PWD.Path 'shortcuts\legacy\d8sleep.lnk'))
-            $link.TargetPath = $fixtures.legacy[0]
-            $link.Arguments = $fixtures.legacy[1]
-            $link.Save()
+            foreach ($name in @('legacy', 'legacy-shim')) {
+                $link = $shell.CreateShortcut((Join-Path $PWD.Path ('shortcuts\' + $name + '\d8sleep.lnk')))
+                $link.TargetPath = $fixtures.$name[0]
+                $link.Arguments = $fixtures.$name[1]
+                $link.Save()
+            }
         """)
         self.install()
         installed = self.shortcuts()
-        expected = f'//B //Nologo "{self.project / "launch-pwa.vbs"}" {encoded(str(browser))} {encoded(args)}'
-        for name in ('fresh', 'legacy'):
+        expected = f'//B //Nologo "{self.scripts / "launch-pwa.vbs"}" {encoded(str(browser))} {encoded(args)}'
+        for name in ('fresh', 'legacy', 'legacy-shim'):
             self.assertEqual(Path(installed[name][0]), self.wscript)
             self.assertEqual(installed[name][1:], [expected, name])
         self.assertEqual(installed['unrelated'], before['unrelated'])
-        self.assertEqual(self.install().stdout.count('Already configured'), 2)
+        self.assertEqual(self.install().stdout.count('Already configured'), 3)
         self.assertEqual(self.shortcuts(), installed)
         self.install(restore=True)
         self.assertEqual(self.shortcuts(), restored_legacy)
 
     def test_wscript_dispatches_encoded_arguments_to_its_own_checkout(self):
         self.require_script_host()
-        (self.project / 'app-control.ps1').write_text(r"""
+        (self.scripts / 'app-control.ps1').write_text(r"""
 param($Action, $BrowserPathBase64, $BrowserArgumentsBase64)
 $pending = Join-Path $PSScriptRoot 'captured.tmp'
 [IO.File]::WriteAllLines($pending,
@@ -200,10 +215,10 @@ Start-Sleep -Milliseconds 250
         browser = encoded(r'C:\Browser %TEMP%\msedge_proxy.exe')
         arguments = encoded('--profile-directory="Profile 1" %TEMP%')
         result = self.run_hidden([
-            str(self.wscript), '//B', '//Nologo', str(self.project / 'launch-pwa.vbs'), browser, arguments,
+            str(self.wscript), '//B', '//Nologo', str(self.scripts / 'launch-pwa.vbs'), browser, arguments,
         ])
         self.assertEqual(result.returncode, 0)
-        capture = self.project / 'captured.txt'
+        capture = self.scripts / 'captured.txt'
         deadline = time.monotonic() + 10
         while not capture.exists() and time.monotonic() < deadline:
             time.sleep(0.05)
@@ -249,7 +264,7 @@ output.Close
             arguments = f'//B //Nologo "{self.project / "capture.vbs"}" "Profile 2" "café %TEMP%"'
             result = self.run_ps(
                 "function New-Object { throw 'Unexpected launcher error dialog' }; "
-                f"& .\\app-control.ps1 launch -BrowserPathBase64 {encoded(str(self.wscript))} "
+                f"& .\\scripts\\app-control.ps1 launch -BrowserPathBase64 {encoded(str(self.wscript))} "
                 f"-BrowserArgumentsBase64 {encoded(arguments)}"
             )
             self.assertIn('d8sleep is already running.', result.stdout)
@@ -259,38 +274,87 @@ output.Close
             time.sleep(0.05)
         self.assertEqual(capture.read_text(encoding='utf-16').splitlines(), ['Profile 2', 'café %TEMP%'])
         self.assertFalse(starts.exists(), f'Unexpected Python starts: {starts.read_text() if starts.exists() else ""}')
-        self.assertFalse((self.project / '.d8sleep.pid').exists())
+        self.assertFalse(self.pid_file.exists())
 
     def test_port_file_precedence_and_child_exit(self):
         starts = self.python_sentinel()
         with manifest_server() as port:
-            (self.project / '.env').write_text(f"# PORT=1\n port = \"'{port}'\"\nPORT=2", encoding='utf-8-sig')
-            ready = self.run_ps(r'& .\app-control.ps1 start')
+            legacy = self.project / '.env'
+            legacy.write_text(f"# PORT=1\n port = \"'{port}'\"\nPORT=2", encoding='utf-8-sig')
+            ready = self.run_ps(r'& .\scripts\app-control.ps1 start')
             self.assertIn(f'http://localhost:{port}', ready.stdout)
+            canonical = self.project / 'config' / '.env'
+            canonical.parent.mkdir()
+            legacy.replace(canonical)
+            legacy.write_text('PORT=1\n', encoding='utf-8')
+            self.assertIn(f'http://localhost:{port}', self.run_ps(r'& .\scripts\app-control.ps1 start').stdout)
+            self.assertTrue(legacy.exists())
             for value in ('', 'invalid', '0', '65536'):
                 with self.subTest(port=value):
-                    result = self.run_ps(r'& .\app-control.ps1 start', env={**self.env, 'PORT': value}, success=False)
+                    result = self.run_ps(r'& .\scripts\app-control.ps1 start', env={**self.env, 'PORT': value}, success=False)
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn('Set PORT to a number from 1 to 65535', ' '.join(result.stderr.split()))
             self.assertFalse(starts.exists())
 
         with manifest_server(name='other service') as port:
-            result = self.run_ps(r'& .\app-control.ps1 start', env={**self.env, 'PORT': str(port)}, success=False)
+            result = self.run_ps(r'& .\scripts\app-control.ps1 start', env={**self.env, 'PORT': str(port)}, success=False)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn('exited before it was ready', result.stderr)
         self.assertEqual(starts.read_text().splitlines(), ['-c', '-u'])
-        self.assertFalse((self.project / '.d8sleep.pid').exists())
+        self.assertFalse(self.pid_file.exists())
+
+    def test_pid_migration_moves_old_only_and_keeps_conflicts(self):
+        old_pid = self.project / '.d8sleep.pid'
+        with manifest_server() as port:
+            env = {**self.env, 'PORT': str(port)}
+            command = r'& .\scripts\app-control.ps1 start'
+            self.assertNotIn('Moved ', self.run_ps(command, env=env).stdout)
+            self.assertFalse(self.pid_file.exists())
+
+            old_pid.write_bytes(b'111')
+            self.assertIn('Moved ', self.run_ps(command, env=env).stdout)
+            self.assertFalse(old_pid.exists())
+            self.assertEqual(self.pid_file.read_bytes(), b'111')
+
+            old_pid.write_bytes(b'222')
+            self.assertNotIn('Moved ', self.run_ps(command, env=env).stdout)
+            self.assertEqual(old_pid.read_bytes(), b'222')
+            self.assertEqual(self.pid_file.read_bytes(), b'111')
+
+    def test_stop_can_use_migrated_pid_for_old_server_entry(self):
+        old_pid = self.project / '.d8sleep.pid'
+        old_pid.write_bytes(b'111')
+        result = self.run_ps(r"""
+            function Get-CimInstance {
+                param($Name, $Filter)
+                if ($Filter -ne 'ProcessId = 111') { throw 'Unexpected PID' }
+                [pscustomobject]@{
+                    Name = 'python.exe'
+                    CommandLine = 'python.exe "' + (Join-Path $PWD.Path 'server-start.py') + '" --managed-logs'
+                    ProcessId = 111
+                }
+            }
+            function Stop-Process {
+                param($Id, $ErrorAction)
+                if ($Id -ne 111) { throw 'Unexpected PID' }
+                Write-Host "fixture stopped $Id"
+            }
+            & .\scripts\app-control.ps1 stop
+        """)
+        self.assertIn('fixture stopped 111', result.stdout)
+        self.assertFalse(old_pid.exists())
+        self.assertFalse(self.pid_file.exists())
 
     def test_server_import_failure_appends_to_error_log(self):
         self.env['PATH'] = str(Path(sys.executable).parent) + os.pathsep + self.env['PATH']
-        (self.project / 'server.py').write_text('import missing_d8sleep_test_module\n', encoding='ascii')
-        error_log = self.project / '.d8sleep-server-error.log'
-        error_log.write_bytes(b'Previous stderr\n')
+        (self.src / 'server.py').write_text('import missing_d8sleep_test_module\n', encoding='ascii')
+        error_log = self.logs / 'd8sleep-server-error.log'
+        (self.project / '.d8sleep-server-error.log').write_bytes(b'Previous stderr\n')
         with manifest_server(name='different app') as port:
-            result = self.run_ps(r'& .\app-control.ps1 start', env={**self.env, 'PORT': str(port)}, success=False)
+            result = self.run_ps(r'& .\scripts\app-control.ps1 start', env={**self.env, 'PORT': str(port)}, success=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('exited before it was ready', ' '.join(result.stderr.split()))
-        self.assertFalse((self.project / '.d8sleep.pid').exists())
+        self.assertFalse(self.pid_file.exists())
         content = error_log.read_text(encoding='utf-8')
         self.assertTrue(content.startswith('Previous stderr\n'))
         self.assertIn("ModuleNotFoundError: No module named 'missing_d8sleep_test_module'", content)
@@ -301,7 +365,7 @@ output.Close
             port = listener.getsockname()[1]
         self.env['PORT'] = str(port)
         self.env['PATH'] = str(Path(sys.executable).parent) + os.pathsep + self.env['PATH']
-        (self.project / 'server.py').write_text(r"""
+        (self.src / 'server.py').write_text(r"""
 import os
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -332,9 +396,9 @@ Path('fixture-stopped').touch()
 """, encoding='ascii')
         stopped = self.project / 'fixture-stopped'
         try:
-            result = self.run_ps(r'& .\app-control.ps1 start')
+            result = self.run_ps(r'& .\scripts\app-control.ps1 start')
             self.assertTrue((self.project / 'manifest-served').exists())
-            pid = int((self.project / '.d8sleep.pid').read_text(encoding='ascii'))
+            pid = int(self.pid_file.read_text(encoding='ascii'))
             self.assertIn(f'd8sleep started (PID {pid}).', result.stdout)
         finally:
             (self.project / 'stop-fixture').touch()
@@ -343,15 +407,15 @@ Path('fixture-stopped').touch()
                 time.sleep(0.05)
 
     def test_managed_restart_keeps_logs_and_archives_old_sessions_at_startup(self):
-        for name in ('eight.py', 'config.py', 'fsutil.py', 'retention.py'):
-            shutil.copy2(ROOT / name, self.project / name)
-        shutil.copy2(ROOT / 'server.py', self.project / 'app_server.py')
-        (self.project / 'server.py').write_text(r"""
+        for name in ('eight.py', 'fsutil.py', 'retention.py'):
+            shutil.copy2(ROOT / 'src' / name, self.src / name)
+        shutil.copy2(ROOT / 'src' / 'server.py', self.src / 'app_server.py')
+        (self.src / 'server.py').write_text(r"""
 import sys
 import threading
 import time
 from pathlib import Path
-import app_server as server
+from . import app_server as server
 
 
 class FixtureServer(server.IdleServer):
@@ -379,10 +443,10 @@ Path('fixture-stopped').touch()
             port = listener.getsockname()[1]
         self.env['PORT'] = str(port)
 
-        out = self.project / '.d8sleep-server.log'
-        err = self.project / '.d8sleep-server-error.log'
-        out.write_bytes(b'Previous stdout\n')
-        err.write_bytes(b'Previous stderr\n')
+        out = self.logs / 'd8sleep-server.log'
+        err = self.logs / 'd8sleep-server-error.log'
+        (self.project / '.d8sleep-server.log').write_bytes(b'Previous stdout\n')
+        (self.project / '.d8sleep-server-error.log').write_bytes(b'Previous stderr\n')
         sessions = self.project / 'data' / 'sessions'
         sessions.mkdir(parents=True)
         original = sessions / ('left-2024-01-01T000000Z-' + 'a' * 64 + '.json')
@@ -391,7 +455,7 @@ Path('fixture-stopped').touch()
             stop = self.project / 'stop-fixture'
             stopped = self.project / 'fixture-stopped'
             try:
-                self.assertIn('d8sleep started', self.run_ps(r'& .\app-control.ps1 start').stdout)
+                self.assertIn('d8sleep started', self.run_ps(r'& .\scripts\app-control.ps1 start').stdout)
                 deadline = time.monotonic() + 4
                 while original.exists() and time.monotonic() < deadline:
                     time.sleep(0.05)
@@ -402,7 +466,7 @@ Path('fixture-stopped').touch()
                 while not stopped.exists() and time.monotonic() < deadline:
                     time.sleep(0.05)
                 self.assertTrue(stopped.exists())
-                pid_file = self.project / '.d8sleep.pid'
+                pid_file = self.pid_file
                 if pid_file.exists():
                     self.wait_for_child_exit(int(pid_file.read_text(encoding='ascii')))
                     pid_file.unlink()

@@ -7,7 +7,7 @@ from http.client import HTTPConnection
 from pathlib import Path
 from unittest.mock import patch
 
-import server
+from src import server
 
 
 class IdleTests(unittest.TestCase):

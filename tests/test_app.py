@@ -8,8 +8,8 @@ from pathlib import Path
 from http.client import HTTPConnection
 from unittest.mock import patch
 from http.server import ThreadingHTTPServer
-import server
-from eight import EightClient, ApiError
+from src import server
+from src.eight import EightClient, ApiError
 
 class FakeTransport:
     def __init__(self): self.calls = []

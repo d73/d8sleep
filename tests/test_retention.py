@@ -10,9 +10,9 @@ from pathlib import Path
 from unittest.mock import patch
 from zipfile import ZipFile
 
-from eight import EightClient
-import server
-from retention import (
+from src.eight import EightClient
+from src import server
+from src.retention import (
     LOG_MAX_AGE, LOG_ZIP_MAX_AGE, SESSION_SWEEP_INTERVAL, ServerLog, archive_old_sessions, expire_log_zips,
 )
 
@@ -28,9 +28,10 @@ class RetentionTests(unittest.TestCase):
         self.sessions = self.root / 'data' / 'sessions'
         self.sessions.mkdir(parents=True)
         self.archives = self.sessions.parent / 'archive'
-        self.logs = self.root / 'logs'
-        self.stdout = self.root / '.d8sleep-server.log'
-        self.stderr = self.root / '.d8sleep-server-error.log'
+        self.logs = self.root / 'data' / 'logs'
+        self.logs.mkdir()
+        self.stdout = self.logs / 'd8sleep-server.log'
+        self.stderr = self.logs / 'd8sleep-server-error.log'
 
     def save(self, stamp, digest='a', body=b'{"score": 84}'):
         path = self.sessions / f'left-{stamp}-{digest * 64}.json'
@@ -39,27 +40,27 @@ class RetentionTests(unittest.TestCase):
 
     def test_size_rotates_and_failed_zip_keeps_the_raw_log_for_retry(self):
         log = ServerLog(self.stdout)
-        with patch('retention.LOG_MAX_BYTES', 64):
+        with patch('src.retention.LOG_MAX_BYTES', 64):
             log.write('a' * 64)
         self.assertFalse(self.stdout.exists())
-        with patch('retention.os.replace', side_effect=PermissionError):
+        with patch('src.retention.os.replace', side_effect=PermissionError):
             log.maintain(time.time())
         self.assertEqual([path.suffix for path in self.logs.iterdir()], ['.pending'])
         log.write('after failure')
         log.maintain(time.time())
-        archive_path, = self.logs.iterdir()
+        archive_path, = self.logs.glob('*.zip')
         with ZipFile(archive_path) as archive:
             self.assertTrue(archive.read(self.stdout.name).endswith(b'a' * 64))
         self.assertTrue(self.stdout.read_bytes().endswith(b'after failure'))
 
     def test_age_tracks_first_output_even_after_later_writes_and_restart(self):
         now = time.time()
-        with patch('retention.time.time', return_value=now - LOG_MAX_AGE):
+        with patch('src.retention.time.time', return_value=now - LOG_MAX_AGE):
             ServerLog(self.stdout).write('oldest')
-        with patch('retention.time.time', return_value=now - 1):
+        with patch('src.retention.time.time', return_value=now - 1):
             ServerLog(self.stdout).write('latest')
         ServerLog(self.stdout).maintain(now)
-        archive_path, = self.logs.iterdir()
+        archive_path, = self.logs.glob('*.zip')
         with ZipFile(archive_path) as archive:
             self.assertTrue(archive.read(self.stdout.name).endswith(b'oldestlatest'))
 
@@ -69,11 +70,11 @@ class RetentionTests(unittest.TestCase):
         out, err = ServerLog(self.stdout), ServerLog(self.stderr)
         out.write('stdout after update')
         err.write('stderr after update')
-        with patch('retention.LOG_MAX_BYTES', 1):
+        with patch('src.retention.LOG_MAX_BYTES', 1):
             out.maintain(time.time())
             err.maintain(time.time())
         actual = {}
-        for path in self.logs.iterdir():
+        for path in self.logs.glob('*.zip'):
             with ZipFile(path) as archive:
                 name, = archive.namelist()
                 actual[name] = archive.read(name)
@@ -84,7 +85,7 @@ class RetentionTests(unittest.TestCase):
 
     def test_expiry_only_removes_expired_managed_log_zips(self):
         log = ServerLog(self.stdout)
-        with patch('retention.LOG_MAX_BYTES', 1):
+        with patch('src.retention.LOG_MAX_BYTES', 1):
             log.write('expired')
             log.maintain(time.time())
             stale, = self.logs.glob('*.zip')
@@ -100,6 +101,18 @@ class RetentionTests(unittest.TestCase):
         self.assertFalse(stale.exists())
         self.assertTrue(other.exists())
         self.assertEqual(len(list(self.logs.glob('d8sleep-server-*.zip'))), 1)
+
+    def test_pending_log_can_finish_against_migrated_archive_with_legacy_member_name(self):
+        name = f'd8sleep-server-20261130T114459081642Z-{"a" * 32}'
+        archive = self.logs / (name + '.zip')
+        pending = self.logs / (name + '.pending')
+        pending.write_bytes(b'legacy log')
+        with ZipFile(archive, 'w') as saved:
+            saved.writestr('.d8sleep-server.log', b'legacy log')
+        ServerLog(self.stdout).maintain(time.time())
+        self.assertFalse(pending.exists())
+        with ZipFile(archive) as saved:
+            self.assertEqual(saved.read('.d8sleep-server.log'), b'legacy log')
 
     @unittest.skipUnless(os.name == 'nt', 'Windows sharing rules')
     def test_locked_windows_log_preserves_output_and_rotates_after_release(self):
@@ -118,12 +131,12 @@ class RetentionTests(unittest.TestCase):
                 self.assertNotEqual(handle, ctypes.c_void_p(-1).value)
                 try:
                     log = ServerLog(self.stdout)
-                    with patch('retention.LOG_MAX_BYTES', 1):
+                    with patch('src.retention.LOG_MAX_BYTES', 1):
                         log.write(f'held open {sharing}')
                     self.assertTrue(self.stdout.exists())
                 finally:
                     kernel.CloseHandle(handle)
-                with patch('retention.LOG_MAX_BYTES', 1):
+                with patch('src.retention.LOG_MAX_BYTES', 1):
                     log.maintain(time.time())
                 self.assertFalse(self.stdout.exists())
         contents = []
@@ -210,6 +223,7 @@ class RetentionTests(unittest.TestCase):
     def test_server_schedules_sweep_on_startup_and_at_most_once_per_day(self):
         with (
             patch.dict(os.environ, {}, clear=True),
+            patch.object(server, 'migrate_server_layout', return_value=[]),
             patch.object(server, 'load_env'),
             patch.object(server, 'client', None),
             patch.object(server, 'IdleServer') as httpd,
