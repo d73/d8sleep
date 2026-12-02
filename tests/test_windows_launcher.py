@@ -299,7 +299,7 @@ output.Close
         with manifest_server(name='other service') as port:
             result = self.run_ps(r'& .\scripts\app-control.ps1 start', env={**self.env, 'PORT': str(port)}, success=False)
             self.assertNotEqual(result.returncode, 0)
-            self.assertIn('exited before it was ready', result.stderr)
+            self.assertIn('exited before it was ready', ' '.join(result.stderr.split()))
         self.assertEqual(starts.read_text().splitlines(), ['-c', '-u'])
         self.assertFalse(self.pid_file.exists())
 
