@@ -23,9 +23,13 @@ class CliTests(unittest.TestCase):
         self.env.start()
         self.factory = patch('src.pod.EightClient', return_value=self.client)
         self.factory.start()
+        load_env = patch('src.pod.load_env')
+        load_env.start()
+        self.addCleanup(load_env.stop)
         self.stdout = io.StringIO()
         self.output = contextlib.redirect_stdout(self.stdout); self.output.__enter__()
-        self.errors = contextlib.redirect_stderr(io.StringIO()); self.errors.__enter__()
+        self.stderr = io.StringIO()
+        self.errors = contextlib.redirect_stderr(self.stderr); self.errors.__enter__()
     def tearDown(self):
         self.errors.__exit__(None,None,None); self.output.__exit__(None,None,None)
         self.factory.stop(); self.env.stop()
@@ -36,6 +40,39 @@ class CliTests(unittest.TestCase):
         self.assertEqual(pod.main(['right','on']),0)
         self.assertEqual(pod.main(['left','off']),0)
         self.assertEqual(self.client.calls,[('power','right',True),('power','left',False)])
+
+    def test_bare_off_targets_every_discovered_side(self):
+        self.assertEqual(pod.main(['off']), 0)
+        self.assertEqual(self.client.calls, [('power', 'left', False), ('power', 'right', False)])
+        self.assertEqual(self.stdout.getvalue(), 'left: off\nright: off\n')
+
+    def test_bare_off_targets_a_solo_side(self):
+        with patch.object(self.client, 'discover', return_value={'solo': 'id3'}):
+            self.assertEqual(pod.main(['off']), 0)
+        self.assertEqual(self.client.calls, [('power', 'solo', False)])
+
+    def test_explicit_off_targets_only_the_requested_side(self):
+        for side, sides in (('left', {'left': 'id1', 'right': 'id2'}),
+                            ('right', {'left': 'id1', 'right': 'id2'}),
+                            ('solo', {'solo': 'id3'})):
+            with self.subTest(side=side), patch.object(self.client, 'discover', return_value=sides):
+                self.client.calls.clear()
+                self.assertEqual(pod.main([side, 'off']), 0)
+                self.assertEqual(self.client.calls, [('power', side, False)])
+
+    def test_bare_off_fails_when_no_sides_are_discovered(self):
+        with patch.object(self.client, 'discover', return_value={}):
+            self.assertEqual(pod.main(['off']), 1)
+        self.assertEqual(self.client.calls, [])
+        self.assertIn('No Pod sides discovered.', self.stderr.getvalue())
+
+    def test_bare_off_continues_after_a_failed_request(self):
+        with patch.object(self.client, 'set_power', side_effect=[ApiError('unavailable'), None]) as set_power:
+            self.assertEqual(pod.main(['off']), 1)
+        self.assertEqual([call.args for call in set_power.call_args_list], [('left', False), ('right', False)])
+        self.assertEqual(self.stdout.getvalue(), 'right: off\n')
+        self.assertIn('left: turn-off request failed: unavailable', self.stderr.getvalue())
+
     def test_status_shows_all_sides_and_unavailable_values(self):
         self.assertEqual(pod.main(['status']), 0)
         self.assertEqual(self.stdout.getvalue(),

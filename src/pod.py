@@ -23,7 +23,9 @@ USAGE = ('pod [left|right|solo] {on,off,LEVEL,status} [ui]\n'
 def parse(argv):
     parser = argparse.ArgumentParser(prog='pod', usage=USAGE,
         description='Control an Eight Sleep Pod using the -10 to +10 app scale.',
-        epilog='Use status to show all sides, or specify a side to show only that side. '
+        epilog='Without a side, off and status apply to every discovered side. '
+               'Specify a side to target only that side. '
+               'Omit the side for on or LEVEL when exactly one side is available. '
                'Use ui alone or anywhere in a Pod command to open the installed d8sleep app on Windows.')
     parser.add_argument('words', nargs='*', help=argparse.SUPPRESS)
     words = parser.parse_args(argv).words
@@ -74,10 +76,10 @@ def run_pod_action(side_arg, action, level):
     try:
         client = EightClient(os.environ['EIGHT_EMAIL'], os.environ['EIGHT_PASSWORD'])
         sides = client.discover()
+        if side_arg and side_arg not in sides:
+            print('Side is unavailable: ' + side_arg, file=sys.stderr)
+            return 1
         if action == 'status':
-            if side_arg and side_arg not in sides:
-                print('Side is unavailable: ' + side_arg, file=sys.stderr)
-                return 1
             for item in client.status():
                 if side_arg and item['side'] != side_arg:
                     continue
@@ -86,10 +88,22 @@ def run_pod_action(side_arg, action, level):
                 target = format_level(item.get('target'))
                 print(f"{item['side']}: {power} {current}/{target} (current/target)")
             return 0
-        if side_arg:
-            if side_arg not in sides:
-                print('Side is unavailable: ' + side_arg, file=sys.stderr)
+        if action == 'off':
+            if not sides:
+                print('No Pod sides discovered.', file=sys.stderr)
                 return 1
+            result = 0
+            target_sides = (side_arg,) if side_arg else sides
+            for side in target_sides:
+                try:
+                    client.set_power(side, False)
+                except ApiError as exc:
+                    print(f'{side}: turn-off request failed: {exc}', file=sys.stderr)
+                    result = 1
+                else:
+                    print(f'{side}: off')
+            return result
+        if side_arg:
             side = side_arg
         elif len(sides) == 1:
             side = next(iter(sides))
@@ -104,8 +118,8 @@ def run_pod_action(side_arg, action, level):
             client.set_level(side, level * 10)
             print(f'{side}: target level {level:+d} request accepted.')
         else:
-            client.set_power(side, action == 'on')
-            print(f'{side}: {action}')
+            client.set_power(side, True)
+            print(f'{side}: on')
         return 0
     except ApiError as exc:
         print('Eight Sleep error: ' + str(exc), file=sys.stderr)
