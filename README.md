@@ -46,6 +46,7 @@ Run `pod.bat` from a Windows command prompt. To use the commands below from any 
 ```bat
 pod.bat left on
 pod.bat left -5
+pod.bat off
 pod.bat left off
 pod.bat status
 pod.bat ui
@@ -55,7 +56,9 @@ pod.bat ui status
 
 `ui` opens the installed d8sleep PWA using its Windows Start menu or desktop shortcut. Use it alone or put it anywhere in a power, level, or status command. A combined command runs the Pod action first, then attempts to open the PWA even if the action fails. It returns a nonzero exit code if either step fails. Configure the shortcut as described in [Install on Windows](#install-on-windows) so it starts the backend when needed.
 
-Use `right` or `solo` for the corresponding side. The side is the first argument and may be omitted for `status`, or for other commands when the account has one assigned side. Grammar: `pod [left|right|solo] on | off | LEVEL | status`. A level is a whole number from -10 to +10 (for example `pod.bat left -5`). The level command first requests that the side turn on, then sets the target level, reporting each request. An accepted request does not independently verify the Pod's physical state. The CLI connects directly using the same `config/.env` credentials, works without the web app, and returns a nonzero exit code on failure. For other systems, use `python -m src.pod` with the same arguments.
+The optional side comes first. Use `left`, `right`, or `solo` to target one side. Bare `pod.bat off` sends an off request to every discovered side. If a request fails, the command reports that side, attempts the remaining sides, and exits nonzero. It also exits nonzero when it discovers zero sides.
+
+For `on` and level commands, you may omit the side when the account has one assigned side. A level is a whole number from -10 to +10 (for example `pod.bat left -5`). The level command first requests that the side turn on, then sets the target level, reporting each request. An accepted request does not independently verify the Pod's physical state. The CLI connects directly using the same `config/.env` credentials, works without the web app, and returns a nonzero exit code on failure. For other systems, use `python -m src.pod` with the same arguments.
 
 `pod.bat status` reports each available side, for example `left: on 6/10 (current/target)`. Levels are on the -10 to +10 app scale; `?` means a reading is unavailable. Use `pod.bat left status` to show one side. The current level is a reported device level, not a measured temperature.
 
