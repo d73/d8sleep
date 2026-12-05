@@ -28,10 +28,14 @@ class StorageTests(unittest.TestCase):
         self.secrets = self.root / config.CREDENTIALS
         self.server_config = self.root / config.SERVER_CONFIG
         self.legacy = self.root / 'config/.env'
-        self.enterContext(patch.object(config, 'ROOT', self.root))
-        self.enterContext(patch.object(server, 'PREFS_PATH', self.prefs))
-        self.enterContext(patch.object(server, 'IDLE_PATH', self.idle))
-        self.enterContext(patch.dict(os.environ, {}, clear=True))
+        for context in (
+            patch.object(config, 'ROOT', self.root),
+            patch.object(server, 'PREFS_PATH', self.prefs),
+            patch.object(server, 'IDLE_PATH', self.idle),
+            patch.dict(os.environ, {}, clear=True),
+        ):
+            context.start()
+            self.addCleanup(context.stop)
         self.warn = Mock()
 
     def write(self, path, data):
