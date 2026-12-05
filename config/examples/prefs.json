@@ -1,0 +1,17 @@
+{
+  "colors": {
+    "heartRate": "#e57373",
+    "hrv": "#64b5f6",
+    "tempBedC": "#ffb74d",
+    "respiratoryRate": "#4db6ac",
+    "tempRoomC": "#9575cd"
+  },
+  "active": ["heartRate"],
+  "stageColors": {
+    "deep": "#5c6bc0",
+    "rem": "#ba68c8",
+    "light": "#4fc3f7",
+    "awake": "#ffb74d"
+  },
+  "order": ["heartRate", "hrv", "tempBedC", "respiratoryRate", "tempRoomC"]
+}

@@ -1,0 +1,154 @@
+[
+  {
+    "name": "default",
+    "port": 8787
+  },
+  {
+    "name": "explicit wins over broken files",
+    "processPort": "  +８_７８７  ",
+    "serverJson": "oops",
+    "legacyConfigEnv": "PORT=0",
+    "port": 8787
+  },
+  {
+    "name": "explicit empty",
+    "processPort": "",
+    "serverJson": "{\"port\":9000}",
+    "error": "Set PORT to a number from 1 to 65535."
+  },
+  {
+    "name": "explicit whitespace",
+    "processPort": " \t ",
+    "error": "Set PORT to a number from 1 to 65535."
+  },
+  {
+    "name": "explicit minimum",
+    "processPort": "1",
+    "port": 1
+  },
+  {
+    "name": "explicit maximum",
+    "processPort": "65535",
+    "port": 65535
+  },
+  {
+    "name": "explicit zero",
+    "processPort": "0",
+    "error": "Set PORT to a number from 1 to 65535."
+  },
+  {
+    "name": "explicit too large",
+    "processPort": "65536",
+    "error": "Set PORT to a number from 1 to 65535."
+  },
+  {
+    "name": "explicit negative",
+    "processPort": "-1",
+    "error": "Set PORT to a number from 1 to 65535."
+  },
+  {
+    "name": "explicit malformed separators",
+    "processPort": "8__787",
+    "error": "Set PORT to a number from 1 to 65535."
+  },
+  {
+    "name": "canonical wins over legacy",
+    "serverJson": "{\"port\":9000}",
+    "legacyConfigEnv": "PORT=0",
+    "port": 9000
+  },
+  {
+    "name": "canonical BOM",
+    "serverJson": "﻿{\"port\":1}",
+    "port": 1
+  },
+  {
+    "name": "canonical empty object",
+    "serverJson": "{}",
+    "legacyRootEnv": "PORT=9555",
+    "port": 9555
+  },
+  {
+    "name": "canonical key casing",
+    "serverJson": "{\"PORT\":9}",
+    "port": 8787
+  },
+  {
+    "name": "canonical type string",
+    "serverJson": "{\"port\":\"9000\"}",
+    "error": "Set port in config/server.json to an integer from 1 to 65535."
+  },
+  {
+    "name": "canonical type array",
+    "serverJson": "[{\"port\":9000}]",
+    "error": "Set port in config/server.json to an integer from 1 to 65535."
+  },
+  {
+    "name": "canonical type float",
+    "serverJson": "{\"port\":9000.0}",
+    "error": "Set port in config/server.json to an integer from 1 to 65535."
+  },
+  {
+    "name": "canonical type null",
+    "serverJson": "{\"port\":null}",
+    "error": "Set port in config/server.json to an integer from 1 to 65535."
+  },
+  {
+    "name": "canonical type boolean",
+    "serverJson": "{\"port\":true}",
+    "error": "Set port in config/server.json to an integer from 1 to 65535."
+  },
+  {
+    "name": "canonical out of range",
+    "serverJson": "{\"port\":65536}",
+    "error": "Set port in config/server.json to an integer from 1 to 65535."
+  },
+  {
+    "name": "canonical malformed",
+    "serverJson": "{\"port\":",
+    "legacyConfigEnv": "PORT=9",
+    "error": "Set port in config/server.json to an integer from 1 to 65535."
+  },
+  {
+    "name": "legacy BOM casing quotes and first duplicate",
+    "legacyConfigEnv": "﻿# PORT=0\n port = \"'９_００１'\"\nPORT=2\n",
+    "legacyRootEnv": "PORT=3",
+    "port": 9001
+  },
+  {
+    "name": "legacy config masks root",
+    "legacyConfigEnv": "# No port\n",
+    "legacyRootEnv": "PORT=9555",
+    "port": 8787
+  },
+  {
+    "name": "legacy minimum",
+    "legacyRootEnv": "PORT=1",
+    "port": 1
+  },
+  {
+    "name": "legacy maximum",
+    "legacyRootEnv": "PORT=65535",
+    "port": 65535
+  },
+  {
+    "name": "legacy empty",
+    "legacyRootEnv": "PORT=",
+    "error": "Set PORT in .env to a number from 1 to 65535."
+  },
+  {
+    "name": "legacy zero",
+    "legacyConfigEnv": "PORT=0\nPORT=8787",
+    "error": "Set PORT in config/.env to a number from 1 to 65535."
+  },
+  {
+    "name": "legacy invalid separators",
+    "legacyRootEnv": "PORT=8__787",
+    "error": "Set PORT in .env to a number from 1 to 65535."
+  },
+  {
+    "name": "legacy unicode decimal",
+    "legacyRootEnv": "PORT=٨٧٨٧",
+    "port": 8787
+  }
+]

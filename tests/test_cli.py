@@ -19,20 +19,20 @@ class FakeClient:
 class CliTests(unittest.TestCase):
     def setUp(self):
         self.client = FakeClient()
-        self.env = patch.dict(os.environ, {'EIGHT_EMAIL':'test', 'EIGHT_PASSWORD':'test'})
-        self.env.start()
         self.factory = patch('src.pod.EightClient', return_value=self.client)
         self.factory.start()
-        load_env = patch('src.pod.load_env')
-        load_env.start()
-        self.addCleanup(load_env.stop)
+        load_credentials = patch('src.pod.load_credentials', return_value={
+            'EIGHT_EMAIL': 'test', 'EIGHT_PASSWORD': 'test',
+        })
+        load_credentials.start()
+        self.addCleanup(load_credentials.stop)
         self.stdout = io.StringIO()
         self.output = contextlib.redirect_stdout(self.stdout); self.output.__enter__()
         self.stderr = io.StringIO()
         self.errors = contextlib.redirect_stderr(self.stderr); self.errors.__enter__()
     def tearDown(self):
         self.errors.__exit__(None,None,None); self.output.__exit__(None,None,None)
-        self.factory.stop(); self.env.stop()
+        self.factory.stop()
     def test_set_maps_scale_and_side(self):
         self.assertEqual(pod.main(['left','-5']),0)
         self.assertEqual(self.client.calls,[('power','left',True),('level','left',-50)])
@@ -82,6 +82,19 @@ class CliTests(unittest.TestCase):
         self.assertEqual(pod.main(['left', 'status']), 0)
         self.assertEqual(self.stdout.getvalue(), 'left: on 6/10 (current/target)\n')
         self.assertEqual(pod.main(['solo', 'status']), 1)
+    def test_no_arguments_show_status_before_usage(self):
+        with patch('src.pod.sys.argv', ['pod']), contextlib.redirect_stderr(self.stdout):
+            with self.assertRaises(SystemExit) as exc:
+                pod.main()
+        self.assertEqual(exc.exception.code, 2)
+        self.assertEqual(self.stdout.getvalue(),
+                         'left: on 6/10 (current/target)\n'
+                         'right: off ?/-1.5 (current/target)\n'
+                         'usage: pod [left|right|solo] {on,off,LEVEL,status} [ui]\n'
+                         '       pod ui\n'
+                         'pod: error: missing action: on, off, status, ui or a LEVEL from -10 to 10\n')
+        self.assertEqual(self.client.calls, [])
+
     def test_bounds_and_missing_side_do_not_write(self):
         with self.assertRaises(SystemExit): pod.main(['left','11'])
         self.assertEqual(pod.main(['0']),1)
@@ -119,26 +132,27 @@ class CliTests(unittest.TestCase):
                 open_ui.assert_called_once_with()
 
     def test_ui_only_skips_the_pod_and_invalid_commands_skip_ui(self):
-        with patch('src.pod.load_env') as load_env, patch('src.pod.open_ui', return_value=0) as open_ui:
+        with patch('src.pod.load_credentials') as load_credentials, patch('src.pod.open_ui', return_value=0) as open_ui:
             self.assertEqual(pod.main(['ui']), 0)
             for args in (['left', 'ui'], ['ui', 'ui'], ['ui', 'left', '11']):
                 with self.subTest(args=args), self.assertRaises(SystemExit):
                     pod.main(args)
             open_ui.assert_called_once_with()
-            load_env.assert_not_called()
+            load_credentials.assert_not_called()
 
     def test_open_ui_runs_powershell_in_a_hidden_process(self):
         with (
             patch('src.pod.sys.platform', 'win32'),
             patch('src.pod.subprocess.CREATE_NO_WINDOW', 0x08000000, create=True),
             patch('src.pod.subprocess.run') as run,
+            patch.dict(os.environ, {'EIGHT_PASSWORD': 'inherited fixture', 'KEEP_ME': 'yes'}, clear=True),
         ):
             run.return_value.returncode = 0
             self.assertEqual(pod.open_ui(), 0)
         run.assert_called_once_with([
             'powershell.exe', '-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass',
             '-File', str(pod.ROOT / 'scripts' / 'app-control.ps1'), 'ui',
-        ], creationflags=0x08000000)
+        ], creationflags=0x08000000, env={'KEEP_ME': 'yes'})
 
     def test_combined_command_reports_either_failure(self):
         with patch('src.pod.open_ui', return_value=2) as open_ui:
