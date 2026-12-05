@@ -39,17 +39,77 @@ function Get-ManagedServer {
     return $null
 }
 
+function New-ChildStartInfo([string]$Path, [string]$Arguments, [string]$WorkingDirectory = $projectDir) {
+    $startInfo = [Diagnostics.ProcessStartInfo]::new($Path, $Arguments)
+    $startInfo.WorkingDirectory = $WorkingDirectory
+    $startInfo.UseShellExecute = $false
+    $startInfo.CreateNoWindow = $true
+    foreach ($name in @($startInfo.EnvironmentVariables.Keys)) {
+        if ($name.StartsWith('EIGHT_', [StringComparison]::OrdinalIgnoreCase)) {
+            $startInfo.EnvironmentVariables.Remove($name)
+        }
+    }
+    return $startInfo
+}
+
+function Start-BackgroundChild([string]$Path, [string]$Arguments, [string]$WorkingDirectory, [switch]$Managed) {
+    # Shell launches detach from captured output and preserve .lnk activation.
+    # Give the short-lived launcher a filtered environment without changing ours.
+    $command = @'
+$ErrorActionPreference = 'Stop'
+$request = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::ReadLine())) | ConvertFrom-Json
+$options = @{ FilePath = $request.Path }
+if ($request.Arguments) { $options.ArgumentList = $request.Arguments }
+if ($request.WorkingDirectory) { $options.WorkingDirectory = $request.WorkingDirectory }
+if ($request.Managed) {
+    $server = Start-Process @options -WindowStyle Hidden -PassThru
+    try {
+        $created = 0
+        try { $created = $server.StartTime.ToFileTimeUtc() } catch { }
+        [Console]::WriteLine(('{0} {1}' -f $server.Id, $created))
+    } finally {
+        $server.Dispose()
+    }
+} else {
+    Start-Process @options
+}
+'@
+    $payload = @{ Path = $Path; Arguments = $Arguments; WorkingDirectory = $WorkingDirectory
+        Managed = $Managed.IsPresent } | ConvertTo-Json -Compress
+    $commandBase64 = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+    $payloadBase64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($payload))
+    $powershell = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+    $startInfo = New-ChildStartInfo $powershell "-NoProfile -NonInteractive -EncodedCommand $commandBase64" (Get-Location).ProviderPath
+    $startInfo.RedirectStandardInput = $true
+    $startInfo.RedirectStandardOutput = $true
+    $startInfo.RedirectStandardError = $true
+    $process = [Diagnostics.Process]::Start($startInfo)
+    try {
+        $output = $process.StandardOutput.ReadToEndAsync()
+        $stderr = $process.StandardError.ReadToEndAsync()
+        $process.StandardInput.WriteLine($payloadBase64)
+        $process.StandardInput.Close()
+        if (-not $process.WaitForExit(10000)) {
+            $process.Kill()
+            throw "Timed out launching $Path."
+        }
+        [void]$stderr.GetAwaiter().GetResult()
+        if ($process.ExitCode -ne 0) { throw "Could not launch $Path." }
+        return $output.GetAwaiter().GetResult().Trim()
+    } finally {
+        $process.Dispose()
+    }
+}
+
 function Find-Python {
+    if ($script:pythonPath) { return $script:pythonPath }
     $candidates = @((Join-Path $env:LOCALAPPDATA 'Python\bin\python.exe'))
     $candidates += @(Get-Command python.exe -All -ErrorAction SilentlyContinue | ForEach-Object { $_.Source })
     foreach ($candidate in ($candidates | Select-Object -Unique)) {
         if (-not (Test-Path -LiteralPath $candidate)) { continue }
         $probe = $null
         try {
-            $startInfo = [Diagnostics.ProcessStartInfo]::new($candidate)
-            $startInfo.Arguments = '-c "import sys; sys.exit(int(sys.version_info < (3, 10)))"'
-            $startInfo.UseShellExecute = $false
-            $startInfo.CreateNoWindow = $true
+            $startInfo = New-ChildStartInfo $candidate '-c "import sys; sys.exit(int(sys.version_info < (3, 10)))"'
             $startInfo.RedirectStandardOutput = $true
             $startInfo.RedirectStandardError = $true
             $probe = [Diagnostics.Process]::Start($startInfo)
@@ -57,7 +117,10 @@ function Find-Python {
                 $probe.Kill()
                 continue
             }
-            if ($probe.ExitCode -eq 0) { return $candidate }
+            if ($probe.ExitCode -eq 0) {
+                $script:pythonPath = $candidate
+                return $candidate
+            }
         } catch {
             continue
         } finally {
@@ -67,31 +130,33 @@ function Find-Python {
     throw 'Python 3.10 or newer was not found. Install Python and try again.'
 }
 
-function Get-ConfiguredPort {
-    $value = [Environment]::GetEnvironmentVariable('PORT')
-    # Windows PowerShell's .NET getter returns null for empty inherited values.
-    if ($null -eq $value -and [Environment]::GetEnvironmentVariables().Keys -contains 'PORT') {
-        $value = ''
-    }
-    $envPath = Join-Path $projectDir 'config\.env'
-    if (-not (Test-Path -LiteralPath $envPath)) { $envPath = Join-Path $projectDir '.env' }
-    if ($null -eq $value -and [IO.File]::Exists($envPath)) {
-        # config.load_env reads UTF-8 with an optional BOM and keeps the first value.
-        $utf8 = [Text.UTF8Encoding]::new($false, $true)
-        $text = $utf8.GetString([IO.File]::ReadAllBytes($envPath))
-        if ($text.StartsWith([string][char]0xFEFF, [StringComparison]::Ordinal)) { $text = $text.Substring(1) }
-        foreach ($line in ($text -split '\r\n|[\n\r\x0B\x0C\x1C-\x1E\x85\u2028\u2029]')) {
-            $parts = $line.Trim() -split '=', 2
-            if ($parts.Count -eq 2 -and $parts[0].Trim() -eq 'PORT') {
-                $value = $parts[1].Trim().Trim('"').Trim("'")
-                break
-            }
+function Read-CanonicalPort {
+    # Use the server's strict JSON reader, including its exact key and number semantics.
+    $python = Find-Python
+    $startInfo = New-ChildStartInfo $python '-E -s -B -c "from src.config import read_server_port; port = read_server_port(); print(port if port is not None else 0)"'
+    $startInfo.RedirectStandardOutput = $true
+    $startInfo.RedirectStandardError = $true
+    $process = [Diagnostics.Process]::Start($startInfo)
+    try {
+        $output = $process.StandardOutput.ReadToEndAsync()
+        $stderr = $process.StandardError.ReadToEndAsync()
+        if (-not $process.WaitForExit(10000)) {
+            $process.Kill()
+            throw 'Timed out reading config/server.json.'
         }
+        [void]$stderr.GetAwaiter().GetResult()
+        if ($process.ExitCode -ne 0) {
+            throw 'Set port in config/server.json to an integer from 1 to 65535.'
+        }
+        return [int]$output.GetAwaiter().GetResult().Trim()
+    } finally {
+        $process.Dispose()
     }
-    if ($null -eq $value) { return 8787 }
+}
 
+function Convert-TextPort([string]$Value, [string]$ErrorMessage) {
     # Python int accepts Unicode decimal digits and underscores between digits.
-    $digits = [regex]::Replace($value.Trim(), '\p{Nd}|[\uD800-\uDBFF][\uDC00-\uDFFF]', {
+    $digits = [regex]::Replace($Value.Trim(), '\p{Nd}|[\uD800-\uDBFF][\uDC00-\uDFFF]', {
         param($digit)
         $number = [Globalization.CharUnicodeInfo]::GetDecimalDigitValue($digit.Value, 0)
         if ($number -lt 0) { return $digit.Value }
@@ -101,9 +166,50 @@ function Get-ConfiguredPort {
     if ($digits -notmatch '^[+-]?[0-9](?:_?[0-9])*\z' -or
         -not [int]::TryParse($digits.Replace('_', ''), [Globalization.NumberStyles]::AllowLeadingSign,
             [Globalization.CultureInfo]::InvariantCulture, [ref]$port) -or $port -lt 1 -or $port -gt 65535) {
-        throw 'Set PORT to a number from 1 to 65535, or leave it unset to use 8787.'
+        throw $ErrorMessage
     }
     return $port
+}
+
+function Get-ConfiguredPort {
+    $value = [Environment]::GetEnvironmentVariable('PORT')
+    # Windows PowerShell's .NET getter returns null for empty inherited values.
+    if ($null -eq $value -and [Environment]::GetEnvironmentVariables().Keys -contains 'PORT') {
+        $value = ''
+    }
+    if ($null -ne $value) {
+        return Convert-TextPort $value 'Set PORT to a number from 1 to 65535.'
+    }
+    $configDir = Get-Item -LiteralPath (Join-Path $projectDir 'config') -Force -ErrorAction SilentlyContinue
+    if (($configDir -and (-not $configDir.PSIsContainer -or $configDir.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint))) -or
+        (Test-Path -LiteralPath (Join-Path $projectDir 'config\server.json'))) {
+        $port = Read-CanonicalPort
+        if ($port) { return $port }
+    }
+
+    $relativePath = 'config/.env'
+    $legacy = Get-Item -LiteralPath (Join-Path $projectDir $relativePath) -Force -ErrorAction SilentlyContinue
+    if (-not $legacy) {
+        $relativePath = '.env'
+        $legacy = Get-Item -LiteralPath (Join-Path $projectDir $relativePath) -Force -ErrorAction SilentlyContinue
+    }
+    if (-not $legacy) { return 8787 }
+    $message = "Set PORT in $relativePath to a number from 1 to 65535."
+    if ($legacy.PSIsContainer -or $legacy.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) { throw $message }
+    try {
+        $utf8 = [Text.UTF8Encoding]::new($false, $true)
+        $text = $utf8.GetString([IO.File]::ReadAllBytes($legacy.FullName))
+    } catch {
+        throw $message
+    }
+    if ($text.StartsWith([string][char]0xFEFF, [StringComparison]::Ordinal)) { $text = $text.Substring(1) }
+    foreach ($line in ($text -split '\r\n|[\n\r\x0B\x0C\x1C-\x1E\x85\u2028\u2029]')) {
+        $parts = $line.Trim() -split '=', 2
+        if ($parts.Count -eq 2 -and $parts[0].Trim() -eq 'PORT' -and $line.IndexOf([char]0) -lt 0) {
+            return Convert-TextPort ($parts[1].Trim().Trim('"').Trim("'")) $message
+        }
+    }
+    return 8787
 }
 
 function Test-ServerReady([int]$Port, [int]$TimeoutMs = 1000) {
@@ -172,8 +278,17 @@ function Start-Server([int]$Port) {
     $python = Find-Python
     [void][IO.Directory]::CreateDirectory($dataDir)
     if (Test-Path -LiteralPath $pidPath) { Remove-Item -LiteralPath $pidPath -Force }
-    $process = Start-Process -FilePath $python -ArgumentList @('-u', ('"' + $entryPath + '"'), '--managed-logs') `
-        -WorkingDirectory $projectDir -WindowStyle Hidden -PassThru
+    $identity = Start-BackgroundChild $python ('-u "' + $entryPath + '" --managed-logs') $projectDir -Managed
+    $childId, $created = $identity -split ' ', 2
+    $process = Get-Process -Id $childId -ErrorAction SilentlyContinue
+    $sameProcess = $false
+    if ($process) {
+        try { $sameProcess = $process.StartTime.ToFileTimeUtc() -eq [long]$created } catch { }
+    }
+    if (-not $sameProcess) {
+        if ($process) { $process.Dispose() }
+        throw "d8sleep exited before it was ready on localhost:${Port}. Check $errPath; the port may already be in use."
+    }
     try {
         Wait-ServerReady $Port $process
         Set-Content -LiteralPath $pidPath -Value $process.Id -Encoding ascii
@@ -211,7 +326,7 @@ try {
             $shortcut = Get-Item -LiteralPath (Join-Path $desktop 'd8sleep.lnk') -ErrorAction SilentlyContinue
         }
         if (-not $shortcut) { throw 'No installed d8sleep shortcut was found. Install d8sleep in Chrome or Edge first.' }
-        Start-Process -FilePath $shortcut.FullName
+        [void](Start-BackgroundChild $shortcut.FullName)
         return
     }
 
@@ -251,7 +366,7 @@ try {
         $mutex.Dispose()
     }
     if ($Action -eq 'launch') {
-        Start-Process -FilePath $BrowserPath -ArgumentList $browserArguments
+        [void](Start-BackgroundChild $BrowserPath $browserArguments (Get-Location).ProviderPath)
     }
 } catch {
     if ($Action -eq 'launch') {
