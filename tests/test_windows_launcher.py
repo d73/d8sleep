@@ -69,7 +69,10 @@ class WindowsLauncherTests(unittest.TestCase):
         system = Path(os.environ['SystemRoot']) / 'System32'
         self.wscript = system / 'wscript.exe'
         self.powershell = system / 'WindowsPowerShell' / 'v1.0' / 'powershell.exe'
-        self.env = {key: value for key, value in os.environ.items() if key.upper() != 'PORT'}
+        self.env = {
+            key: value for key, value in os.environ.items()
+            if key.upper() != 'PORT' and not key.upper().startswith('EIGHT_')
+        }
 
     def cleanup_checkout(self, temporary):
         deadline = time.monotonic() + 5
@@ -207,8 +210,9 @@ class WindowsLauncherTests(unittest.TestCase):
         (self.scripts / 'app-control.ps1').write_text(r"""
 param($Action, $BrowserPathBase64, $BrowserArgumentsBase64)
 $pending = Join-Path $PSScriptRoot 'captured.tmp'
+$credentialCount = @(Get-ChildItem Env: | Where-Object Name -Like 'EIGHT_*').Count
 [IO.File]::WriteAllLines($pending,
-    [string[]]@($PID, $Action, $BrowserPathBase64, $BrowserArgumentsBase64))
+    [string[]]@($PID, $Action, $BrowserPathBase64, $BrowserArgumentsBase64, $credentialCount))
 [IO.File]::Move($pending, (Join-Path $PSScriptRoot 'captured.txt'))
 Start-Sleep -Milliseconds 250
 """, encoding='ascii')
@@ -216,7 +220,7 @@ Start-Sleep -Milliseconds 250
         arguments = encoded('--profile-directory="Profile 1" %TEMP%')
         result = self.run_hidden([
             str(self.wscript), '//B', '//Nologo', str(self.scripts / 'launch-pwa.vbs'), browser, arguments,
-        ])
+        ], env={**self.env, 'EIGHT_EMAIL': 'fixture-email', 'eight_extra': 'fixture-extra'})
         self.assertEqual(result.returncode, 0)
         capture = self.scripts / 'captured.txt'
         deadline = time.monotonic() + 10
@@ -224,7 +228,7 @@ Start-Sleep -Milliseconds 250
             time.sleep(0.05)
         pid, *received = capture.read_text(encoding='utf-8').splitlines()
         self.wait_for_child_exit(int(pid))
-        self.assertEqual(received, ['launch', browser, arguments])
+        self.assertEqual(received, ['launch', browser, arguments, '0'])
 
     def python_sentinel(self):
         local = self.project / 'fake-local'
@@ -250,17 +254,21 @@ public static class PythonSentinel {
         self.require_script_host()
         starts = self.python_sentinel()
         (self.project / 'capture.vbs').write_text(r"""
-Dim fso, output
+Dim fso, output, shell
 Set fso = CreateObject("Scripting.FileSystemObject")
+Set shell = CreateObject("WScript.Shell")
 Set output = fso.CreateTextFile(fso.BuildPath(fso.GetParentFolderName(WScript.ScriptFullName), "browser.txt"), True, True)
 output.WriteLine WScript.Arguments(0)
 output.WriteLine WScript.Arguments(1)
+output.WriteLine Len(shell.Environment("Process")("EIGHT_PASSWORD"))
+output.WriteLine shell.Environment("Process")("D8SLEEP_TEST_MARKER")
 output.Close
 """, encoding='ascii')
         with manifest_server() as port:
             (self.project / '.env').write_text('PORT=malformed', encoding='utf-8')
             digits = ''.join(chr(ord(digit) + 0xFF10 - ord('0')) for digit in str(port))
             self.env['PORT'] = '+' + '_'.join(digits)
+            self.env.update(EIGHT_PASSWORD='fixture-password', D8SLEEP_TEST_MARKER='kept')
             arguments = f'//B //Nologo "{self.project / "capture.vbs"}" "Profile 2" "café %TEMP%"'
             result = self.run_ps(
                 "function New-Object { throw 'Unexpected launcher error dialog' }; "
@@ -272,7 +280,7 @@ output.Close
         deadline = time.monotonic() + 10
         while not capture.exists() and time.monotonic() < deadline:
             time.sleep(0.05)
-        self.assertEqual(capture.read_text(encoding='utf-16').splitlines(), ['Profile 2', 'café %TEMP%'])
+        self.assertEqual(capture.read_text(encoding='utf-16').splitlines(), ['Profile 2', 'café %TEMP%', '0', 'kept'])
         self.assertFalse(starts.exists(), f'Unexpected Python starts: {starts.read_text() if starts.exists() else ""}')
         self.assertFalse(self.pid_file.exists())
 
@@ -293,7 +301,7 @@ output.Close
                 with self.subTest(port=value):
                     result = self.run_ps(r'& .\scripts\app-control.ps1 start', env={**self.env, 'PORT': value}, success=False)
                     self.assertNotEqual(result.returncode, 0)
-                    self.assertIn('Set PORT to a number from 1 to 65535', ' '.join(result.stderr.split()))
+                    self.assertIn('Set PORT to a number from 1 to 65535.', ' '.join(result.stderr.split()))
             self.assertFalse(starts.exists())
 
         with manifest_server(name='other service') as port:
@@ -302,6 +310,102 @@ output.Close
             self.assertIn('exited before it was ready', ' '.join(result.stderr.split()))
         self.assertEqual(starts.read_text().splitlines(), ['-c', '-u'])
         self.assertFalse(self.pid_file.exists())
+
+    def test_shared_port_matrix(self):
+        fixture = ROOT / 'tests' / 'fixtures' / 'storage-ports.json'
+        self.run_ps(r"""
+$tokens = $null
+$errors = $null
+$launcher = Join-Path $PWD.Path 'scripts\app-control.ps1'
+$ast = [Management.Automation.Language.Parser]::ParseFile($launcher, [ref]$tokens, [ref]$errors)
+if ($errors) { throw $errors[0] }
+# Load the production resolver and its setup without starting or probing a live server.
+$source = [IO.File]::ReadAllText($launcher)
+$dispatch = $ast.EndBlock.Statements[-1].Extent.StartOffset
+[IO.File]::WriteAllText((Join-Path $PWD.Path 'scripts\test-port.ps1'),
+    $source.Substring(0, $dispatch) + 'Get-ConfiguredPort')
+""")
+        paths = {
+            'serverJson': self.project / 'config' / 'server.json',
+            'legacyConfigEnv': self.project / 'config' / '.env',
+            'legacyRootEnv': self.project / '.env',
+        }
+        (self.project / 'config').mkdir()
+        self.env['PATH'] = str(Path(sys.executable).parent) + os.pathsep + self.env['PATH']
+        for case in json.loads(fixture.read_text(encoding='utf-8')):
+            with self.subTest(case=case['name']):
+                for field, path in paths.items():
+                    if field in case:
+                        path.write_bytes(case[field].encode('utf-8'))
+                    else:
+                        path.unlink(missing_ok=True)
+                env = self.env.copy()
+                if 'processPort' in case:
+                    env['PORT'] = case['processPort']
+                result = self.run_ps(r'& .\scripts\test-port.ps1 start', env=env, success=False)
+                if 'port' in case:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.strip(), str(case['port']))
+                else:
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    self.assertIn(case['error'], ' '.join(result.stderr.split()))
+
+    def test_unsafe_legacy_paths_and_encoding_report_only_the_path(self):
+        config = self.project / 'config'
+        config.mkdir()
+        legacy = config / '.env'
+        target = self.project / 'legacy-target'
+        target.mkdir()
+        (self.project / '.env').write_text('PORT=8787', encoding='ascii')
+        self.run_ps(r"""
+            $target = Join-Path $PWD.Path 'legacy-target'
+            $legacy = Join-Path $PWD.Path 'config\.env'
+            New-Item -ItemType Junction -Path $legacy -Target $target | Out-Null
+        """)
+        try:
+            redirected = self.run_ps(r'& .\scripts\app-control.ps1 start', success=False)
+        finally:
+            legacy.rmdir()
+        legacy.write_bytes(b'EIGHT_PASSWORD=fixture-private\nPORT=8000\xff\n')
+        unreadable = self.run_ps(r'& .\scripts\app-control.ps1 start', success=False)
+        legacy.unlink()
+        legacy.mkdir()
+        directory = self.run_ps(r'& .\scripts\app-control.ps1 start', success=False)
+        for result in (redirected, unreadable, directory):
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('Set PORT in config/.env to a number from 1 to 65535.', ' '.join(result.stderr.split()))
+            self.assertNotIn('fixture-private', result.stdout + result.stderr)
+
+    def test_ui_preserves_shortcut_arguments_working_directory_and_filters_environment(self):
+        self.require_script_host()
+        capture = self.project / 'ui.txt'
+        (self.project / 'capture-ui.vbs').write_text(r"""
+Dim files, shell, output
+Set files = CreateObject("Scripting.FileSystemObject")
+Set shell = CreateObject("WScript.Shell")
+Set output = files.CreateTextFile(files.BuildPath(files.GetParentFolderName(WScript.ScriptFullName), "ui.txt"), True, True)
+output.WriteLine WScript.Arguments(0)
+output.WriteLine shell.CurrentDirectory
+output.WriteLine Len(shell.Environment("Process")("EIGHT_CUSTOM"))
+output.Close
+""", encoding='ascii')
+        self.env['EIGHT_CUSTOM'] = 'fixture-ui'
+        self.run_ps(r"""
+            $shell = New-Object -ComObject WScript.Shell
+            $path = Join-Path $PWD.Path 'd8sleep.lnk'
+            $link = $shell.CreateShortcut($path)
+            $link.TargetPath = Join-Path $env:SystemRoot 'System32\wscript.exe'
+            $link.Arguments = '//B //Nologo "' + (Join-Path $PWD.Path 'capture-ui.vbs') + '" "Profile 7"'
+            $link.WorkingDirectory = Join-Path $PWD.Path 'scripts'
+            $link.Save()
+            function Get-ChildItem { [pscustomobject]@{ FullName = $path } }
+            & .\scripts\app-control.ps1 ui
+            if ($env:EIGHT_CUSTOM -ne 'fixture-ui') { throw 'Parent environment changed' }
+        """)
+        deadline = time.monotonic() + 10
+        while not capture.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual(capture.read_text(encoding='utf-16').splitlines(), ['Profile 7', str(self.scripts), '0'])
 
     def test_pid_migration_moves_old_only_and_keeps_conflicts(self):
         old_pid = self.project / '.d8sleep.pid'
@@ -364,12 +468,16 @@ output.Close
             listener.bind(('127.0.0.1', 0))
             port = listener.getsockname()[1]
         self.env['PORT'] = str(port)
+        self.env.update(EIGHT_EMAIL='fixture-email', eight_extra='fixture-extra')
         self.env['PATH'] = str(Path(sys.executable).parent) + os.pathsep + self.env['PATH']
         (self.src / 'server.py').write_text(r"""
 import os
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+
+
+assert not any(name.startswith('EIGHT_') for name in os.environ)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -398,6 +506,7 @@ Path('fixture-stopped').touch()
         try:
             result = self.run_ps(r'& .\scripts\app-control.ps1 start')
             self.assertTrue((self.project / 'manifest-served').exists())
+            self.assertFalse(stopped.exists(), 'The launcher waited for the server to exit')
             pid = int(self.pid_file.read_text(encoding='ascii'))
             self.assertIn(f'd8sleep started (PID {pid}).', result.stdout)
         finally:
@@ -441,7 +550,9 @@ Path('fixture-stopped').touch()
         with socket.socket() as listener:
             listener.bind(('127.0.0.1', 0))
             port = listener.getsockname()[1]
-        self.env['PORT'] = str(port)
+        config = self.project / 'config'
+        config.mkdir()
+        (config / 'server.json').write_text(json.dumps({'port': port}), encoding='utf-8')
 
         out = self.logs / 'd8sleep-server.log'
         err = self.logs / 'd8sleep-server-error.log'
@@ -456,6 +567,7 @@ Path('fixture-stopped').touch()
             stopped = self.project / 'fixture-stopped'
             try:
                 self.assertIn('d8sleep started', self.run_ps(r'& .\scripts\app-control.ps1 start').stdout)
+                self.assertFalse(stopped.exists(), 'The launcher waited for the server to exit')
                 deadline = time.monotonic() + 4
                 while original.exists() and time.monotonic() < deadline:
                     time.sleep(0.05)

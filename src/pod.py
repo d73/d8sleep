@@ -1,10 +1,9 @@
 """Command-line control of an Eight Sleep Pod, using the app's -10..10 scale."""
 import argparse
 import math
-import os
 import subprocess
 import sys
-from .config import ROOT, load_env
+from .config import CREDENTIALS, ROOT, child_environment, load_credentials
 from .eight import EightClient, ApiError
 
 def level_value(value):
@@ -62,19 +61,22 @@ def open_ui():
         return subprocess.run([
             'powershell.exe', '-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass',
             '-File', str(ROOT / 'scripts' / 'app-control.ps1'), 'ui',
-        ], creationflags=subprocess.CREATE_NO_WINDOW).returncode
+        ], creationflags=subprocess.CREATE_NO_WINDOW, env=child_environment()).returncode
     except OSError as exc:
         print(f'Could not open d8sleep: {exc}', file=sys.stderr)
         return 1
 
 
 def run_pod_action(side_arg, action, level):
-    load_env()
-    if not os.getenv('EIGHT_EMAIL') or not os.getenv('EIGHT_PASSWORD'):
-        print('Set EIGHT_EMAIL and EIGHT_PASSWORD in config/.env first.', file=sys.stderr)
+    credentials = load_credentials(warn=lambda line: print(line, file=sys.stderr))
+    if not credentials.get('EIGHT_EMAIL') or not credentials.get('EIGHT_PASSWORD'):
+        print(f'Set EIGHT_EMAIL and EIGHT_PASSWORD in {CREDENTIALS.as_posix()} first.', file=sys.stderr)
         return 1
     try:
-        client = EightClient(os.environ['EIGHT_EMAIL'], os.environ['EIGHT_PASSWORD'])
+        client = EightClient(
+            credentials['EIGHT_EMAIL'], credentials['EIGHT_PASSWORD'],
+            client_id=credentials.get('EIGHT_CLIENT_ID'), client_secret=credentials.get('EIGHT_CLIENT_SECRET'),
+        )
         sides = client.discover()
         if side_arg and side_arg not in sides:
             print('Side is unavailable: ' + side_arg, file=sys.stderr)
@@ -126,6 +128,11 @@ def run_pod_action(side_arg, action, level):
         return 1
 
 def main(argv=None):
+    if argv is None:
+        argv = sys.argv[1:]
+    if not argv:
+        run_pod_action(None, 'status', None)
+        sys.stdout.flush()
     side_arg, action, level, show_ui = parse(argv)
     action_result = run_pod_action(side_arg, action, level) if action else 0
     ui_result = open_ui() if show_ui else 0

@@ -1,6 +1,5 @@
 import ipaddress
 import json
-import os
 import re
 import socket
 import sys
@@ -9,7 +8,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Lock, RLock, Thread
 from urllib.parse import urlsplit, parse_qs
-from .config import ROOT, load_env, log_directory, migrate_server_layout
+from .config import (
+    CREDENTIALS, ROOT, check_storage_path, load_credentials, log_directory, migrate_dotenv,
+    migrate_server_layout, migrate_setting, read_storage, resolve_port,
+)
 from .eight import EightClient, ApiError
 from .fsutil import atomic_write_json
 from .retention import (
@@ -19,8 +21,8 @@ from .retention import (
 command_lock = Lock()
 prefs_lock = Lock()
 idle_lock = Lock()
-PREFS_PATH = ROOT / 'data' / 'prefs.json'
-IDLE_PATH = ROOT / 'data' / 'idle.json'
+PREFS_PATH = ROOT / 'config' / 'prefs.json'
+IDLE_PATH = ROOT / 'config' / 'idle.json'
 SESSIONS_PATH = ROOT / 'data' / 'sessions'
 STATIC_ROUTES = {
     '/': ('index.html', 'text/html; charset=utf-8'),
@@ -50,6 +52,7 @@ def load_idle():
     with idle_lock:
         path = IDLE_PATH
         try:
+            check_storage_path(path)
             stat = path.stat()
             key = (path, stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
             if _idle_cache is not None and _idle_cache[0] == key:
@@ -191,12 +194,13 @@ def load_prefs(path=None):
     path = path or PREFS_PATH
     with prefs_lock:
         try:
-            return clean_prefs(json.loads(Path(path).read_text(encoding='utf-8')))
+            return clean_prefs(json.loads(read_storage(Path(path)).decode('utf-8')))
         except (OSError, ValueError):
             return clean_prefs({})
 
 def save_settings(path, data):
     path = Path(path)
+    check_storage_path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     atomic_write_json(path, data)
 
@@ -238,7 +242,7 @@ class Handler(BaseHTTPRequestHandler):
     def with_client(self, operation):
         current = client
         if current is None:
-            return self.send(401, {'error': 'Set EIGHT_EMAIL and EIGHT_PASSWORD in config/.env and restart d8sleep.'})
+            return self.send(401, {'error': f'Set EIGHT_EMAIL and EIGHT_PASSWORD in {CREDENTIALS.as_posix()} and restart d8sleep.'})
         try:
             code, data = operation(current)
         except ApiError as exc:
@@ -352,11 +356,24 @@ def main(*, managed_logs=False):
         sys.stdout = ServerLog(log_dir / 'd8sleep-server.log', sys.stdout)
         sys.stderr = ServerLog(log_dir / 'd8sleep-server-error.log', sys.stderr)
         logs = (sys.stdout, sys.stderr)
+    try:
+        # Validate the launcher's effective choice before publishing a migration.
+        port = resolve_port()
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        raise SystemExit(1) from None
+    notices.extend(migrate_dotenv())
+    notices.extend(migrate_setting('prefs.json', clean_prefs))
+    notices.extend(migrate_setting('idle.json', clean_idle))
     for notice in notices:
         print(notice)
-    load_env()
-    if os.getenv('EIGHT_EMAIL') and os.getenv('EIGHT_PASSWORD'):
-        client = EightClient(os.environ['EIGHT_EMAIL'], os.environ['EIGHT_PASSWORD'], archive_dir=SESSIONS_PATH)
+    credentials = load_credentials(warn=lambda line: print(line, file=sys.stderr))
+    client = None
+    if credentials.get('EIGHT_EMAIL') and credentials.get('EIGHT_PASSWORD'):
+        client = EightClient(
+            credentials['EIGHT_EMAIL'], credentials['EIGHT_PASSWORD'], archive_dir=SESSIONS_PATH,
+            client_id=credentials.get('EIGHT_CLIENT_ID'), client_secret=credentials.get('EIGHT_CLIENT_SECRET'),
+        )
 
     next_session_sweep = 0
 
@@ -374,7 +391,6 @@ def main(*, managed_logs=False):
             else:
                 client.maintain_archive()
 
-    port = int(os.getenv('PORT', '8787'))
     print(f'd8sleep: http://localhost:{port} (also available on your home network)')
     IdleServer(('0.0.0.0', port), Handler, maintenance=maintain).serve_until_idle()
 

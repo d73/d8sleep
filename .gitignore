@@ -1,5 +1,9 @@
 .env
 /config/.env
+/config/prefs.json
+/config/idle.json
+/config/server.json
+/config/secrets/
 __pycache__/
 *.pyc
 

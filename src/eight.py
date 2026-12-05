@@ -2,7 +2,6 @@ import hashlib
 import json
 import logging
 import math
-import os
 import re
 from collections.abc import Mapping
 from concurrent.futures import Future
@@ -152,8 +151,10 @@ _ARCHIVE_NAME = re.compile(r'(left|right|solo)-.+-([0-9a-f]{64})\.json')
 
 
 class EightClient:
-    def __init__(self, email, password, transport=None, archive_dir=None):
+    def __init__(self, email, password, transport=None, archive_dir=None, *, client_id=None, client_secret=None):
         self.email, self.password = email, password
+        self.client_id = CLIENT_ID if client_id is None else client_id
+        self.client_secret = CLIENT_SECRET if client_secret is None else client_secret
         self.transport = transport or self._http
         self._auth = _SingleFlight((None, 0))
         self._device = _SingleFlight()
@@ -214,8 +215,8 @@ class EightClient:
             raise ApiError('Could not reach Eight Sleep. Check your connection and try again.') from exc
 
     def _fetch_token(self):
-        result = self.transport('POST', AUTH, {'client_id': os.getenv('EIGHT_CLIENT_ID', CLIENT_ID),
-            'client_secret': os.getenv('EIGHT_CLIENT_SECRET', CLIENT_SECRET), 'grant_type': 'password',
+        result = self.transport('POST', AUTH, {'client_id': self.client_id,
+            'client_secret': self.client_secret, 'grant_type': 'password',
             'username': self.email, 'password': self.password}, None)
         try:
             token = result['access_token']

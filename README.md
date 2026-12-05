@@ -4,22 +4,24 @@ A small, local-network web app for controlling an Eight Sleep Pod's heating leve
 
 ## Run
 
-Requires Python 3.10 or newer. Create the `config/` directory if needed. Add the following entries to `config/.env`.
+Requires Python 3.10 or newer. Create `config/secrets/.env` using `config/examples/credentials.example`.
 
 ```text
-EIGHT_EMAIL=your-account-email
-EIGHT_PASSWORD=your-account-password
+EIGHT_EMAIL=
+EIGHT_PASSWORD=
 ```
 
-On Windows, run `start.bat` from this folder to start the app in the background; run `stop.bat` to stop that instance, or `restart.bat` to restart it. All three return to the command prompt. Alternatively run `python -m src.server` in a terminal and stop it with Ctrl+C. Open http://localhost:8787 on the host computer. On a phone on the same trusted home network, open `http://<computer-LAN-IP>:8787`. Allow Python through the Windows firewall for private networks if needed. The host must remain running. Set `PORT` to change the port. Optional `EIGHT_CLIENT_ID` and `EIGHT_CLIENT_SECRET` override the public client values used by the community client.
+On Windows, run `start.bat` from this folder to start the app in the background, `stop.bat` to stop that instance, or `restart.bat` to restart it. All three return to the command prompt. Alternatively run `python -m src.server` in a terminal and stop it with Ctrl+C. Open http://localhost:8787 on the host computer. On a phone on the same trusted home network, open `http://<computer-LAN-IP>:8787`. Allow Python through the Windows firewall for private networks if needed. The host must remain running.
+
+The server and Windows launcher use an explicit process `PORT` first, then the optional integer `port` in `config/server.json`, then a legacy dotenv `PORT`, and finally 8787. Ports must be between 1 and 65535. To use a lower-priority setting, remove the higher-priority setting. An explicitly empty process `PORT` is an error. The Windows launcher uses the checkout's Python runtime to read `config/server.json` when no process override is set, even if the server is already running.
 
 Settings → Stop when idle defaults to Never. You can select a timeout or enter 5–1440 minutes; the server stops after that long without an active browser page or request. Open pages send periodic heartbeats, including in background tabs, though browsers or devices that suspend a tab may stop sending them. Change the setting from the host computer. After an idle shutdown, reopen d8sleep from a configured Windows shortcut or run `start.bat`.
 
-Account credentials and tokens remain on the server and are never sent to phone browsers. The app uses HTTP and permits anyone on the trusted home network who can reach it to control the Pod; do not expose its port to the internet or use it on an untrusted network. `config/.env` is ignored by Git. Credentials remain on disk.
+Account credentials and tokens remain on the server and CLI host. The app uses HTTP and permits anyone on the trusted home network who can reach it to control the Pod. Use it on your trusted home network. Add the optional `EIGHT_CLIENT_ID` and `EIGHT_CLIENT_SECRET` to the same credentials file to override the community client's public values. The app ignores inherited Eight Sleep variables, and Git ignores `config/secrets/`.
 
 The web control and CLI use the app-style -10 to +10 scale; each step maps to 10 units on the unofficial API scale (-100 to +100). Non-integer readings are displayed without rounding away the reported value. The API reports device and target **levels**, not a verified thermometer reading. The degree estimate uses a community mapping and may not match the actual bed temperature. The app does not change alarm, base, or sleep-stage settings. Dual-side control depends on which user IDs the account can access.
 
-The Windows launcher stores its PID in `data/d8sleep.pid`. Active and rotated server logs live in `data/logs/`. On startup the app moves legacy credentials and log files into the new locations when the destination is free. If both files exist, it uses the new location and keeps both files. On Windows the launcher also moves an old-only PID file before starting or stopping the server.
+The Windows launcher stores its PID in `data/d8sleep.pid`. Active and rotated server logs live in `data/logs/`. Chart and idle preferences live in `config/prefs.json` and `config/idle.json`. The app checks for older settings and dotenv files on startup and uses the legacy credentials file as a fallback during migration. On Windows the launcher also moves an old-only PID file before starting or stopping the server.
 
 ## Install on Windows
 
@@ -58,7 +60,7 @@ pod.bat ui status
 
 The optional side comes first. Use `left`, `right`, or `solo` to target one side. Bare `pod.bat off` sends an off request to every discovered side. If a request fails, the command reports that side, attempts the remaining sides, and exits nonzero. It also exits nonzero when it discovers zero sides.
 
-For `on` and level commands, you may omit the side when the account has one assigned side. A level is a whole number from -10 to +10 (for example `pod.bat left -5`). The level command first requests that the side turn on, then sets the target level, reporting each request. An accepted request does not independently verify the Pod's physical state. The CLI connects directly using the same `config/.env` credentials, works without the web app, and returns a nonzero exit code on failure. For other systems, use `python -m src.pod` with the same arguments.
+For `on` and level commands, you may omit the side when the account has one assigned side. A level is a whole number from -10 to +10 (for example `pod.bat left -5`). The level command first requests that the side turn on, then sets the target level, reporting each request. An accepted request does not independently verify the Pod's physical state. The CLI connects directly using the same `config/secrets/.env` credentials, works without the web app, and returns a nonzero exit code on failure. For other systems, use `python -m src.pod` with the same arguments.
 
 `pod.bat status` reports each available side, for example `left: on 6/10 (current/target)`. Levels are on the -10 to +10 app scale; `?` means a reading is unavailable. Use `pod.bat left status` to show one side. The current level is a reported device level, not a measured temperature.
 

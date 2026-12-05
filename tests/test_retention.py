@@ -224,7 +224,7 @@ class RetentionTests(unittest.TestCase):
         with (
             patch.dict(os.environ, {}, clear=True),
             patch.object(server, 'migrate_server_layout', return_value=[]),
-            patch.object(server, 'load_env'),
+            patch.object(server, 'load_credentials', return_value={}),
             patch.object(server, 'client', None),
             patch.object(server, 'IdleServer') as httpd,
             patch.object(server, 'archive_old_sessions') as sweep,
