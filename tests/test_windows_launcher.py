@@ -385,7 +385,25 @@ class EightClient:
 """, encoding='ascii')
         (self.src / 'server.py').write_text("""
 import sys
+import time
 from . import app_server
+
+
+initialize = app_server.initialize_app
+
+
+def fixture_initialize(**kwargs):
+    with (app_server.ROOT / 'startup-attempts').open('a', encoding='ascii') as count:
+        count.write('attempt\\n')
+    deadline = time.monotonic() + 10
+    while (app_server.ROOT / 'pause-startup').exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    if (app_server.ROOT / 'fail-startup').exists():
+        raise ValueError('fixture diagnostic must stay out of the page')
+    return initialize(**kwargs)
+
+
+app_server.initialize_app = fixture_initialize
 
 
 class FixtureDesktopServer(app_server.DesktopServer):
@@ -405,6 +423,10 @@ app_server.main(managed_logs='--managed-logs' in sys.argv[1:], desktop='--deskto
         content = content.replace(
             "@([Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('DesktopDirectory'))",
             "@((Join-Path $projectDir 'shortcuts'))",
+        )
+        content = content.replace(
+            "[void]$dialog.Popup($_.Exception.Message, 0, 'd8sleep could not open', 16)",
+            "",
         )
         prefix, dispatch, suffix = content.rpartition("\ntry {\n    if ($Action -ne 'stop')")
         self.assertTrue(dispatch)
@@ -488,10 +510,10 @@ public static class PythonForwarder {
             state = json.loads(self.desktop_state.read_text(encoding='utf-8'))
             capture = self.project / 'browser.jsonl'
             deadline = time.monotonic() + 5
-            while time.monotonic() < deadline and (not capture.exists() or len(self.browser_targets()) < 3):
+            while time.monotonic() < deadline and not capture.exists():
                 time.sleep(0.05)
             url = f'http://127.0.0.1:{state["port"]}/'
-            self.assertEqual(self.browser_targets(), [[url, '']] * 3)
+            self.assertEqual(self.browser_targets(), [[url, '']])
             self.assertNotEqual(state['port'], port)
             unrelated = HTTPConnection('127.0.0.1', port, timeout=3)
             try:
@@ -539,11 +561,11 @@ public static class PythonForwarder {
             browser, arguments = self.app_arguments(host, port)
             self.run_ps(r'& .\scripts\app-control.ps1 launch'
                         f' -BrowserPathBase64 {encoded(str(browser))} -BrowserArgumentsBase64 {encoded(arguments)}')
-        state = json.loads(self.desktop_state.read_text(encoding='utf-8'))
-        self.assertEqual(state['port'], port)
+            state = json.loads(self.desktop_state.read_text(encoding='utf-8'))
+            self.assertEqual(state['port'], port)
+            self.assert_desktop_exits(state)
         browser, arguments = self.app_arguments('127.0.0.1', port)
         self.assertEqual(self.browser_targets(), [[str(browser), arguments], [f'http://127.0.0.1:{port}/', '']])
-        self.assert_desktop_exits(state)
 
     def test_stale_shortcut_on_occupied_port_opens_only_the_selected_port(self):
         self.setup_desktop_fixture()

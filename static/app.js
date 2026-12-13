@@ -687,6 +687,10 @@ function showIdle(value) {
 async function loadIdle() {
   try {
     const data = await api('/api/idle');
+    if (data.managed && typeof EventSource === 'function') {
+      const page = new EventSource('/api/desktop-page');
+      window.addEventListener('pagehide', () => page.close(), { once: true });
+    }
     if (data.managed) return;
     if (!Number.isInteger(data.minutes) || typeof data.readonly !== 'boolean') {
       throw new Error('Invalid idle timeout response.');

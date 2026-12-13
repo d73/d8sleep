@@ -2,7 +2,8 @@ param(
     [Parameter(Mandatory=$true)][ValidateSet('start','stop','launch','ui')][string]$Action,
     [string]$BrowserPath,
     [string]$BrowserArgumentsBase64,
-    [string]$BrowserPathBase64
+    [string]$BrowserPathBase64,
+    [switch]$FromShortcut
 )
 $ErrorActionPreference = 'Stop'
 $projectDir = Split-Path -Parent $PSScriptRoot
@@ -368,9 +369,9 @@ function Test-DesktopListener([int]$Port, [int]$ProcessId) {
     }
 }
 
-function Test-DesktopReady($State, [Diagnostics.Process]$Process) {
+function Get-DesktopActivation($State, [Diagnostics.Process]$Process, [switch]$RetryFailed) {
     if ($Process.HasExited -or $State.pid -ne $Process.Id -or
-        -not (Test-DesktopListener $State.port $Process.Id)) { return $false }
+        -not (Test-DesktopListener $State.port $Process.Id)) { return $null }
     $handler = [Net.Http.HttpClientHandler]::new()
     $handler.UseProxy = $false
     $handler.AllowAutoRedirect = $false
@@ -379,13 +380,24 @@ function Test-DesktopReady($State, [Diagnostics.Process]$Process) {
     $http.MaxResponseContentBufferSize = 1024
     $http.DefaultRequestHeaders.Add('X-D8Sleep-Launcher', '1')
     try {
-        $response = $http.GetStringAsync((Get-DesktopUrl $State.port) + 'api/desktop-ready').GetAwaiter().GetResult()
-        $ready = $response | ConvertFrom-Json
-        return $ready.pid -is [int] -and $ready.port -is [int] -and
-            $ready.pid -eq $State.pid -and $ready.port -eq $State.port -and
-            -not $Process.HasExited -and (Test-DesktopListener $State.port $Process.Id)
+        $url = Get-DesktopUrl $State.port
+        $identity = $http.GetStringAsync($url + 'api/desktop-ready').GetAwaiter().GetResult() | ConvertFrom-Json
+        if ($identity.pid -isnot [int] -or $identity.port -isnot [int] -or
+            $identity.pid -ne $State.pid -or $identity.port -ne $State.port -or $Process.HasExited -or
+            -not (Test-DesktopListener $State.port $Process.Id)) { return $null }
+        if ($RetryFailed) { $http.DefaultRequestHeaders.Add('X-D8Sleep-Retry', '1') }
+        $reservation = $http.PostAsync($url + 'api/desktop-activation', $null).GetAwaiter().GetResult()
+        try {
+            if (-not $reservation.IsSuccessStatusCode) { return $null }
+            $result = $reservation.Content.ReadAsStringAsync().GetAwaiter().GetResult() | ConvertFrom-Json
+            if ($result.pid -is [int] -and $result.port -is [int] -and $result.activate -is [bool] -and
+                $result.pid -eq $State.pid -and $result.port -eq $State.port -and
+                -not $Process.HasExited -and (Test-DesktopListener $State.port $Process.Id)) { return $result }
+        } finally {
+            $reservation.Dispose()
+        }
     } catch {
-        return $false
+        return $null
     } finally {
         $http.Dispose()
     }
@@ -478,6 +490,31 @@ function Open-Desktop([string]$Url, [string]$Candidate, [string]$Arguments) {
     [void](Start-BackgroundChild $Url)
 }
 
+function Start-DesktopChild([string]$Python) {
+    $arguments = '-u "' + $entryPath + '" --managed-logs --desktop'
+    $windowless = Join-Path (Split-Path -Parent $Python) 'pythonw.exe'
+    if ($Action -eq 'launch' -and $FromShortcut -and (Test-Path -LiteralPath $windowless -PathType Leaf)) {
+        # Give the child dedicated handles so a captured controller's pipes
+        # reach EOF when it exits. Python uses the managed files for logging.
+        $info = New-ChildStartInfo $windowless $arguments
+        $info.RedirectStandardInput = $true
+        $info.RedirectStandardOutput = $true
+        $info.RedirectStandardError = $true
+        $child = [Diagnostics.Process]::Start($info)
+        try {
+            $child.StandardInput.Close()
+            $child.StandardOutput.Close()
+            $child.StandardError.Close()
+            return [pscustomobject]@{ Id = $child.Id; Created = $child.StartTime.ToFileTimeUtc() }
+        } finally {
+            $child.Dispose()
+        }
+    }
+    $identity = Start-BackgroundChild $Python $arguments $projectDir -Managed
+    $childId, $created = $identity -split ' ', 2
+    return [pscustomobject]@{ Id = [int]$childId; Created = [long]$created }
+}
+
 function Start-Desktop([string]$Candidate, [string]$Arguments) {
     $process = $null
     $started = $false
@@ -489,8 +526,9 @@ function Start-Desktop([string]$Candidate, [string]$Arguments) {
             if ($observed -and $observed.Name -match '^python(w|3(\.\d+)?)?\.exe$' -and
                 $observed.CommandLine -match ('\s' + $desktopCommand)) {
                 $process = Get-Process -Id $state.pid -ErrorAction SilentlyContinue
-                if ($process -and (Test-DesktopReady $state $process)) {
-                    Open-Desktop (Get-DesktopUrl $state.port) $Candidate $Arguments
+                if ($process) { $activation = Get-DesktopActivation $state $process -RetryFailed }
+                if ($activation) {
+                    if ($activation.activate) { Open-Desktop (Get-DesktopUrl $state.port) $Candidate $Arguments }
                     return
                 }
                 if ($process) {
@@ -504,21 +542,23 @@ function Start-Desktop([string]$Candidate, [string]$Arguments) {
         }
 
         $python = Find-Python
-        $identity = Start-BackgroundChild $python ('-u "' + $entryPath + '" --managed-logs --desktop') $projectDir -Managed
-        $childId, $created = $identity -split ' ', 2
-        $process = Get-Process -Id $childId -ErrorAction SilentlyContinue
-        if (-not $process -or $process.StartTime.ToFileTimeUtc() -ne [long]$created) {
+        $identity = Start-DesktopChild $python
+        $process = Get-Process -Id $identity.Id -ErrorAction SilentlyContinue
+        if (-not $process -or $process.StartTime.ToFileTimeUtc() -ne $identity.Created) {
             throw "d8sleep exited before its desktop server was ready. Check $errPath."
         }
         $started = $true
         $watch = [Diagnostics.Stopwatch]::StartNew()
         while (-not $process.HasExited -and $watch.ElapsedMilliseconds -lt 10000) {
             $state = Read-DesktopState
-            if ($state -and (Test-DesktopReady $state $process)) {
-                Open-Desktop (Get-DesktopUrl $state.port) $Candidate $Arguments
-                return
+            if ($state) {
+                $activation = Get-DesktopActivation $state $process
+                if ($activation) {
+                    if ($activation.activate) { Open-Desktop (Get-DesktopUrl $state.port) $Candidate $Arguments }
+                    return
+                }
             }
-            Start-Sleep -Milliseconds 200
+            Start-Sleep -Milliseconds 50
         }
         throw "d8sleep did not start a verified desktop listener. Check $errPath."
     } catch {

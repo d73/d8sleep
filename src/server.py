@@ -3,12 +3,14 @@ import ipaddress
 import json
 import os
 import re
+import select
 import socket
 import sys
 import time
+import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import Lock, RLock, Thread
+from threading import Event, Lock, RLock, Thread
 from urllib.parse import urlsplit, parse_qs
 from .config import (
     CREDENTIALS, ROOT, check_storage_path, load_credentials, log_directory, migrate_dotenv,
@@ -29,6 +31,13 @@ SESSIONS_PATH = ROOT / 'data' / 'sessions'
 DESKTOP_STATE_PATH = ROOT / 'data' / 'd8sleep-desktop.json'
 # Pages send a heartbeat every 30 seconds. Allow for reloads and browser timer throttling.
 DESKTOP_GRACE_SECONDS = 90
+DESKTOP_START_SECONDS = 15
+DESKTOP_ACTIVATION_SECONDS = 15
+DESKTOP_START_ROUTES = {
+    '/': ('desktop-start.html', 'text/html; charset=utf-8'),
+    '/desktop-start.css': ('desktop-start.css', 'text/css; charset=utf-8'),
+    '/desktop-start.js': ('desktop-start.js', 'text/javascript; charset=utf-8'),
+}
 STATIC_ROUTES = {
     '/': ('index.html', 'text/html; charset=utf-8'),
     '/app.js': ('app.js', 'text/javascript; charset=utf-8'),
@@ -115,7 +124,6 @@ class IdleServer(ThreadingHTTPServer):
             return bool(minutes and not self.active_requests and time.monotonic() - self.last_activity >= minutes * 60)
 
     def serve_until_idle(self):
-        from threading import Event
         self.idle_stop = Event()
         watcher = Thread(target=self.stop_when_idle, daemon=True)
         watcher.start()
@@ -134,6 +142,73 @@ class DesktopServer(IdleServer):
         super().__init__(('127.0.0.1', port), Handler, maintenance=maintenance)
         self.last_heartbeat = time.monotonic()
         self.closing = False
+        self.startup = 'starting'
+        self.startup_deadline = time.monotonic() + DESKTOP_START_SECONDS
+        self.initializer = None
+        self.initializing = False
+        self.pending_until = 0
+        self.pages = set()
+
+    def phase(self):
+        with self.activity_lock:
+            if self.startup == 'starting' and time.monotonic() >= self.startup_deadline:
+                self.startup = 'timeout'
+            return self.startup
+
+    def start_initializing(self):
+        with self.activity_lock:
+            if self.initializing:
+                return
+            self.initializing = True
+            self.startup = 'starting'
+            self.startup_deadline = time.monotonic() + DESKTOP_START_SECONDS
+        Thread(target=self.initialize, daemon=True).start()
+
+    def initialize(self):
+        try:
+            maintain = self.initializer()
+        except Exception:
+            with self.activity_lock:
+                if self.phase() == 'starting':
+                    self.startup = 'failed'
+            try:
+                traceback.print_exc()
+            except OSError:
+                pass
+        else:
+            with self.activity_lock:
+                if self.phase() == 'starting':
+                    self.maintenance = maintain
+                    self.startup = 'ready'
+        finally:
+            with self.activity_lock:
+                self.initializing = False
+
+    def reserve_activation(self, *, retry=False):
+        with self.activity_lock:
+            if not self.heartbeat():
+                return None
+            pending = time.monotonic() < self.pending_until
+            if retry and not pending and self.phase() in ('failed', 'timeout'):
+                # A trusted launcher may retry. A browser status request never does.
+                self.start_initializing()
+            self.pages = {page for page in self.pages if connected(page)}
+            if self.pages or pending:
+                return False
+            self.pending_until = time.monotonic() + DESKTOP_ACTIVATION_SECONDS
+            return True
+
+    def attach_page(self, connection):
+        with self.activity_lock:
+            if not self.heartbeat():
+                return False
+            self.pages.add(connection)
+            self.pending_until = 0
+            return True
+
+    def detach_page(self, connection):
+        with self.activity_lock:
+            self.pages.discard(connection)
 
     def server_bind(self):
         if hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
@@ -162,13 +237,22 @@ class DesktopServer(IdleServer):
             return True
 
 
-def serve_desktop(port, maintenance):
+def connected(connection):
     try:
-        server = DesktopServer(port, maintenance=maintenance)
+        readable, _, _ = select.select([connection], [], [], 0)
+        return not readable or bool(connection.recv(1, socket.MSG_PEEK))
+    except OSError:
+        return False
+
+
+def serve_desktop(port, initialize):
+    try:
+        server = DesktopServer(port)
     except OSError as exc:
         if exc.errno != errno.EADDRINUSE and getattr(exc, 'winerror', None) not in (10013, 10048):
             raise
-        server = DesktopServer(0, maintenance=maintenance)
+        server = DesktopServer(0)
+    server.initializer = initialize
     identity = {'pid': os.getpid(), 'port': server.server_port}
     published = False
     try:
@@ -176,7 +260,7 @@ def serve_desktop(port, maintenance):
         # checks the child process and Windows listener ownership before using it.
         save_settings(DESKTOP_STATE_PATH, identity)
         published = True
-        print(f'd8sleep: http://127.0.0.1:{server.server_port}')
+        server.start_initializing()
         server.serve_until_idle()
     finally:
         server.server_close()
@@ -342,20 +426,62 @@ class Handler(BaseHTTPRequestHandler):
             return len(hosts) == 1 and hosts[0] in valid_hosts and (not origins or origins == [f'http://{authority}'])
         return valid_host(self.headers.get('Host', ''))
 
+    def launcher_request(self):
+        return (self.headers.get_all('X-D8Sleep-Launcher') == ['1']
+                and not self.headers.get_all('Origin')
+                and not self.headers.get_all('Sec-Fetch-Site'))
+
+    def desktop_start_state(self):
+        if isinstance(self.server, DesktopServer):
+            return self.server.phase()
+        return 'ready'
+
+    def serve_page_connection(self):
+        if (self.headers.get('Sec-Fetch-Site') != 'same-origin'
+                or self.headers.get('Accept') != 'text/event-stream'
+                or not self.server.attach_page(self.connection)):
+            return self.send(403, {'error': 'Page connection is not allowed.'})
+        try:
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/event-stream')
+            self.send_header('Cache-Control', 'no-store')
+            self.end_headers()
+            while connected(self.connection):
+                self.wfile.write(b': connected\n\n')
+                self.wfile.flush()
+                if select.select([self.connection], [], [], 1)[0]:
+                    break
+        except OSError:
+            pass
+        finally:
+            self.server.detach_page(self.connection)
+
     def do_GET(self):
         if not self.allowed_host_origin():
             return self.send(403, {'error': 'Use localhost or the computer’s LAN IP address.'})
-        if self.path in STATIC_ROUTES:
-            filename, mime = STATIC_ROUTES[self.path]
-            return self.send(200, (ROOT / 'static' / filename).read_bytes(), mime)
         parsed = urlsplit(self.path)
         desktop = isinstance(self.server, DesktopServer)
+        phase = self.desktop_start_state()
         if parsed.path == '/api/desktop-ready' and desktop:
-            if self.headers.get_all('X-D8Sleep-Launcher') != ['1']:
+            if not self.launcher_request():
                 return self.send(403, {'error': 'Launcher readiness request is required.'})
             if not self.server.heartbeat():
                 return self.send(503, {'error': 'd8sleep is stopping.'})
-            return self.send(200, {'pid': os.getpid(), 'port': self.server.server_port})
+            return self.send(200, {'pid': os.getpid(), 'port': self.server.server_port, 'phase': phase})
+        if parsed.path == '/api/desktop-startup' and desktop:
+            if self.headers.get('Sec-Fetch-Site') != 'same-origin':
+                return self.send(403, {'error': 'Startup status is not allowed.'})
+            return self.send(200, {'phase': phase})
+        if parsed.path == '/api/desktop-page' and desktop:
+            return self.serve_page_connection()
+        routes = STATIC_ROUTES if phase == 'ready' else DESKTOP_START_ROUTES
+        if desktop and self.path in ('/desktop-start.css', '/desktop-start.js'):
+            routes = DESKTOP_START_ROUTES
+        if self.path in routes:
+            filename, mime = routes[self.path]
+            return self.send(200, (ROOT / 'static' / filename).read_bytes(), mime)
+        if phase != 'ready':
+            return self.send(503, {'error': 'Dashboard unavailable.'})
         if parsed.path == '/api/heartbeat':
             if desktop and (self.headers.get('Sec-Fetch-Site', 'same-origin') != 'same-origin'
                             or not self.server.heartbeat()):
@@ -401,6 +527,8 @@ class Handler(BaseHTTPRequestHandler):
         return json.loads(self.rfile.read(length))
 
     def do_PUT(self):
+        if self.desktop_start_state() != 'ready':
+            return self.send(503, {'error': 'Dashboard unavailable.'})
         if not self.require_local_json():
             return
         path = urlsplit(self.path).path
@@ -435,6 +563,16 @@ class Handler(BaseHTTPRequestHandler):
             return self.status_response(current, readonly=False)
 
     def do_POST(self):
+        if self.path == '/api/desktop-activation' and isinstance(self.server, DesktopServer):
+            if not self.allowed_host_origin() or not self.launcher_request():
+                return self.send(403, {'error': 'Launcher activation request is required.'})
+            retry = self.headers.get_all('X-D8Sleep-Retry') == ['1']
+            activate = self.server.reserve_activation(retry=retry)
+            if activate is None:
+                return self.send(503, {'error': 'd8sleep is stopping.'})
+            return self.send(200, {'pid': os.getpid(), 'port': self.server.server_port, 'activate': activate})
+        if self.desktop_start_state() != 'ready':
+            return self.send(503, {'error': 'Dashboard unavailable.'})
         if not self.require_local_json():
             return
         try:
@@ -445,19 +583,21 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError as exc:
             return self.send(400, {'error': str(exc)})
 
-def main(*, managed_logs=False, desktop=False):
+def initialize_app(*, managed_logs, desktop, port=None):
     global client
     notices = migrate_server_layout()
     log_dir = log_directory()
     logs = ()
     if managed_logs:
         log_dir.mkdir(parents=True, exist_ok=True)
-        sys.stdout = ServerLog(log_dir / 'd8sleep-server.log', sys.stdout)
-        sys.stderr = ServerLog(log_dir / 'd8sleep-server-error.log', sys.stderr)
+        if not isinstance(sys.stdout, ServerLog):
+            sys.stdout = ServerLog(log_dir / 'd8sleep-server.log', sys.stdout)
+            sys.stderr = ServerLog(log_dir / 'd8sleep-server-error.log', sys.stderr)
         logs = (sys.stdout, sys.stderr)
     try:
         # Validate the launcher's effective choice before publishing a migration.
-        port = resolve_port()
+        if port is None:
+            port = resolve_port()
     except ValueError as exc:
         print(exc, file=sys.stderr)
         raise SystemExit(1) from None
@@ -491,11 +631,23 @@ def main(*, managed_logs=False, desktop=False):
             else:
                 client.maintain_archive()
 
+    return port, maintain
+
+
+def main(*, managed_logs=False, desktop=False):
     if desktop:
-        serve_desktop(port, maintain)
-    else:
-        print(f'd8sleep: http://localhost:{port} (also available on your home network)')
-        IdleServer(('0.0.0.0', port), Handler, maintenance=maintain).serve_until_idle()
+        port = resolve_port()
+
+        def initialize():
+            _, maintain = initialize_app(managed_logs=managed_logs, desktop=True, port=port)
+            return maintain
+
+        serve_desktop(port, initialize)
+        return
+
+    port, maintain = initialize_app(managed_logs=managed_logs, desktop=False)
+    print(f'd8sleep: http://localhost:{port} (also available on your home network)')
+    IdleServer(('0.0.0.0', port), Handler, maintenance=maintain).serve_until_idle()
 
 if __name__ == '__main__':
     main(managed_logs='--managed-logs' in sys.argv[1:], desktop='--desktop' in sys.argv[1:])

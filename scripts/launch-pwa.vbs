@@ -26,6 +26,6 @@ Next
 ' The shortcut carries the browser path and arguments as Base64 so Run cannot
 ' expand percent signs or reinterpret the browser's quoting.
 command = """" & powershell & """ -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass" & _
-    " -File .\app-control.ps1 launch -BrowserPathBase64 " & WScript.Arguments(0) & _
+    " -File .\app-control.ps1 launch -FromShortcut -BrowserPathBase64 " & WScript.Arguments(0) & _
     " -BrowserArgumentsBase64 " & WScript.Arguments(1)
 shell.Run command, 0, False
