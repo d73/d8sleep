@@ -479,7 +479,9 @@ public static class PythonForwarder {
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             with ThreadPoolExecutor(max_workers=2) as pool:
                 controller = pool.submit(self.run_ps, r'& .\scripts\app-control.ps1 ui')
-                cli = pool.submit(self.run_hidden, ['cmd.exe', '/d', '/c', 'pod.bat', 'ui'])
+                # The fixture alias only implements the controller's interpreter probe.
+                cli_env = {**self.env, 'LOCALAPPDATA': str(self.project / 'isolated-cli-local')}
+                cli = pool.submit(self.run_hidden, ['cmd.exe', '/d', '/c', 'pod.bat', 'ui'], env=cli_env)
                 controller.result()
                 result = cli.result()
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
