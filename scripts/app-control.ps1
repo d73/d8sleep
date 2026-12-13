@@ -12,6 +12,7 @@ $legacyServerPath = Join-Path $projectDir 'server.py'
 $legacyEntryPath = Join-Path $projectDir 'server-start.py'
 $dataDir = Join-Path $projectDir 'data'
 $pidPath = Join-Path $dataDir 'd8sleep.pid'
+$desktopPath = Join-Path $dataDir 'd8sleep-desktop.json'
 $legacyPidPath = Join-Path $projectDir '.d8sleep.pid'
 $errPath = Join-Path $dataDir 'logs\d8sleep-server-error.log'
 
@@ -109,7 +110,10 @@ function Find-Python {
         if (-not (Test-Path -LiteralPath $candidate)) { continue }
         $probe = $null
         try {
-            $startInfo = New-ChildStartInfo $candidate '-c "import sys; sys.exit(int(sys.version_info < (3, 10)))"'
+            # Resolve Python Manager and venv forwarding executables to the
+            # real interpreter so process ownership checks use the listener PID.
+            $probeCode = 'import base64, sys; print(base64.b64encode(sys._base_executable.encode()).decode()); sys.exit(int(sys.version_info < (3, 10)))'
+            $startInfo = New-ChildStartInfo $candidate ('-c "' + $probeCode + '"')
             $startInfo.RedirectStandardOutput = $true
             $startInfo.RedirectStandardError = $true
             $probe = [Diagnostics.Process]::Start($startInfo)
@@ -118,8 +122,12 @@ function Find-Python {
                 continue
             }
             if ($probe.ExitCode -eq 0) {
-                $script:pythonPath = $candidate
-                return $candidate
+                $encoded = $probe.StandardOutput.ReadToEnd().Trim()
+                $resolved = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encoded))
+                if ($resolved -and (Test-Path -LiteralPath $resolved -PathType Leaf)) {
+                    $script:pythonPath = $resolved
+                    return $resolved
+                }
             }
         } catch {
             continue
@@ -221,6 +229,8 @@ function Test-ServerReady([int]$Port, [int]$TimeoutMs = 1000) {
     $http.MaxResponseContentBufferSize = 64KB
     $response = $null
     try {
+        # A managed desktop listener intentionally rejects this LAN readiness host.
+        $http.DefaultRequestHeaders.Host = "localhost:$Port"
         $response = $http.GetAsync("http://127.0.0.1:$Port/manifest.webmanifest").GetAwaiter().GetResult()
         if ($response.StatusCode -ne 200 -or $response.Content.Headers.ContentType.MediaType -ne 'application/manifest+json') {
             return $false
@@ -315,21 +325,221 @@ function Stop-Server {
     Write-Host 'd8sleep stopped.'
 }
 
-try {
-    if ($Action -eq 'ui') {
-        # The installed shortcut carries the browser profile and app ID.
-        $programs = [Environment]::GetFolderPath('Programs')
-        $desktop = [Environment]::GetFolderPath('DesktopDirectory')
-        $shortcut = Get-ChildItem -LiteralPath $programs -Filter 'd8sleep.lnk' -File -Recurse |
-            Select-Object -First 1
-        if (-not $shortcut) {
-            $shortcut = Get-Item -LiteralPath (Join-Path $desktop 'd8sleep.lnk') -ErrorAction SilentlyContinue
+
+function Read-DesktopState {
+    $directory = Get-Item -LiteralPath $dataDir -Force -ErrorAction SilentlyContinue
+    if (-not $directory -or -not $directory.PSIsContainer -or
+        $directory.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) { return }
+    $file = Get-Item -LiteralPath $desktopPath -Force -ErrorAction SilentlyContinue
+    if (-not $file -or $file.PSIsContainer -or $file.Length -gt 1024 -or
+        $file.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) { return }
+    try {
+        $state = Get-Content -LiteralPath $desktopPath -Raw | ConvertFrom-Json
+        if ($state.pid -is [int] -and $state.pid -gt 0 -and
+            $state.port -is [int] -and $state.port -ge 1 -and $state.port -le 65535) {
+            return $state
         }
-        if (-not $shortcut) { throw 'No installed d8sleep shortcut was found. Install d8sleep in Chrome or Edge first.' }
-        [void](Start-BackgroundChild $shortcut.FullName)
+    } catch {
         return
     }
+}
 
+function Get-DesktopUrl([int]$Port) {
+    return ([uri]"http://127.0.0.1:$Port/").AbsoluteUri
+}
+
+function Test-DesktopListener([int]$Port, [int]$ProcessId) {
+    # netstat can report listener ownership without an elevated PowerShell session.
+    $exe = Join-Path ([Environment]::SystemDirectory) 'netstat.exe'
+    $startInfo = New-ChildStartInfo $exe '-ano -p TCP'
+    $startInfo.RedirectStandardOutput = $true
+    $process = [Diagnostics.Process]::Start($startInfo)
+    try {
+        $output = $process.StandardOutput.ReadToEndAsync()
+        if (-not $process.WaitForExit(2500)) {
+            $process.Kill()
+            return $false
+        }
+        $lines = $output.GetAwaiter().GetResult()
+        return $process.ExitCode -eq 0 -and
+            $lines -match "(?m)^\s*TCP\s+127\.0\.0\.1:$Port\s+0\.0\.0\.0:0\s+\S+\s+$ProcessId[ \t\r]*$"
+    } finally {
+        $process.Dispose()
+    }
+}
+
+function Test-DesktopReady($State, [Diagnostics.Process]$Process) {
+    if ($Process.HasExited -or $State.pid -ne $Process.Id -or
+        -not (Test-DesktopListener $State.port $Process.Id)) { return $false }
+    $handler = [Net.Http.HttpClientHandler]::new()
+    $handler.UseProxy = $false
+    $handler.AllowAutoRedirect = $false
+    $http = [Net.Http.HttpClient]::new($handler)
+    $http.Timeout = [TimeSpan]::FromSeconds(1)
+    $http.MaxResponseContentBufferSize = 1024
+    $http.DefaultRequestHeaders.Add('X-D8Sleep-Launcher', '1')
+    try {
+        $response = $http.GetStringAsync((Get-DesktopUrl $State.port) + 'api/desktop-ready').GetAwaiter().GetResult()
+        $ready = $response | ConvertFrom-Json
+        return $ready.pid -is [int] -and $ready.port -is [int] -and
+            $ready.pid -eq $State.pid -and $ready.port -eq $State.port -and
+            -not $Process.HasExited -and (Test-DesktopListener $State.port $Process.Id)
+    } catch {
+        return $false
+    } finally {
+        $http.Dispose()
+    }
+}
+
+function Get-DesktopAppId([string]$Url) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        # Chromium hashes the absolute manifest ID twice, then encodes the first 16 bytes.
+        $digest = $sha.ComputeHash($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Url)))
+        $hex = [BitConverter]::ToString($digest, 0, 16).Replace('-', '')
+        return -join ($hex.ToCharArray() | ForEach-Object {
+            [char]([int][char]'a' + [Convert]::ToInt32([string]$_, 16))
+        })
+    } finally {
+        $sha.Dispose()
+    }
+}
+
+function Get-DesktopBrowser([string]$Url, [string]$Candidate, [string]$Arguments) {
+    if (-not $Candidate -or -not $Arguments) { return }
+    $product = switch ([IO.Path]::GetFileName($Candidate)) {
+        { $_ -in @('chrome.exe', 'chrome_proxy.exe') } { 'Google\Chrome' }
+        { $_ -in @('msedge.exe', 'msedge_proxy.exe') } { 'Microsoft\Edge' }
+    }
+    if (-not $product -or -not (Test-Path -LiteralPath $Candidate -PathType Leaf)) { return }
+    $trustedPaths = @(
+        foreach ($base in @($env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:LOCALAPPDATA)) {
+            if ($base) { Join-Path $base "$product\Application\$([IO.Path]::GetFileName($Candidate))" }
+        }
+    )
+    if ($Candidate -notin $trustedPaths) { return }
+
+    # Accept only Chromium's profile-and-app shortcut arguments. URL overrides and
+    # alternate user-data directories make the effective launch target ambiguous.
+    $pattern = '\A\s*--profile-directory=(?:"(?<profile>[A-Za-z0-9 _-]+)"|(?<profile>[A-Za-z0-9_-]+))\s+--app-id=(?<id>[a-p]{32})\s*\z'
+    if ($Arguments -cnotmatch $pattern) { return }
+    $profile = $Matches.profile
+    $id = $Matches.id
+    if ($id -cne (Get-DesktopAppId $Url)) { return }
+    # A shortcut can outlive an uninstall. Require the OS integration files in
+    # that browser profile as well. Chromium enforces same-origin start URL and ID.
+    $profileRoot = Join-Path $env:LOCALAPPDATA "$product\User Data\$profile"
+    $app = Join-Path $profileRoot "Web Applications\_crx_$id"
+    if (-not (Test-Path -LiteralPath $app -PathType Container)) { return }
+    return [pscustomobject]@{ Path = $Candidate; Arguments = "--profile-directory=""$profile"" --app-id=$id" }
+}
+
+function Find-DesktopBrowser([string]$Url, [string]$Candidate, [string]$Arguments) {
+    $match = Get-DesktopBrowser $Url $Candidate $Arguments
+    if ($match) { return $match }
+    try {
+        $shell = New-Object -ComObject WScript.Shell
+        $wscript = Join-Path ([Environment]::SystemDirectory) 'wscript.exe'
+        $shimPattern = '^//B //Nologo "' +
+            [regex]::Escape((Join-Path $PSScriptRoot 'launch-pwa.vbs')) +
+            '" (?<browser>[A-Za-z0-9+/]+={0,2}) (?<arguments>[A-Za-z0-9+/]+={0,2})$'
+        $matchesFound = @(
+            foreach ($folder in @([Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('DesktopDirectory'))) {
+                if (-not $folder) { continue }
+                foreach ($file in (Get-ChildItem -LiteralPath $folder -Filter 'd8sleep.lnk' -File -Recurse -ErrorAction SilentlyContinue)) {
+                    $link = $shell.CreateShortcut($file.FullName)
+                    $target = $link.TargetPath
+                    $argsText = $link.Arguments
+                    if ($target -eq $wscript -and $argsText -match $shimPattern) {
+                        $target = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($Matches.browser))
+                        $argsText = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($Matches.arguments))
+                    }
+                    Get-DesktopBrowser $Url $target $argsText
+                }
+            }
+        )
+        $unique = @($matchesFound | Group-Object Path, Arguments)
+        if ($unique.Count -eq 1) { return $unique[0].Group[0] }
+    } catch {
+        # An unreadable or ambiguous browser installation falls back to the verified URL.
+    }
+}
+
+function Open-Desktop([string]$Url, [string]$Candidate, [string]$Arguments) {
+    $browser = Find-DesktopBrowser $Url $Candidate $Arguments
+    if ($browser) {
+        try {
+            [void](Start-BackgroundChild $browser.Path $browser.Arguments $projectDir)
+            return
+        } catch {
+            Write-Verbose 'Could not open the installed app. Opening the desktop URL.'
+        }
+    }
+    [void](Start-BackgroundChild $Url)
+}
+
+function Start-Desktop([string]$Candidate, [string]$Arguments) {
+    $process = $null
+    $started = $false
+    try {
+        $state = Read-DesktopState
+        if ($state) {
+            $observed = Get-CimInstance Win32_Process -Filter "ProcessId = $($state.pid)"
+            $desktopCommand = '"?' + [regex]::Escape($entryPath) + '"?\s+--managed-logs\s+--desktop\s*\z'
+            if ($observed -and $observed.Name -match '^python(w|3(\.\d+)?)?\.exe$' -and
+                $observed.CommandLine -match ('\s' + $desktopCommand)) {
+                $process = Get-Process -Id $state.pid -ErrorAction SilentlyContinue
+                if ($process -and (Test-DesktopReady $state $process)) {
+                    Open-Desktop (Get-DesktopUrl $state.port) $Candidate $Arguments
+                    return
+                }
+                if ($process) {
+                    # A server may be in its idle shutdown grace after closing its listener.
+                    # Never start a second instance until the first exits.
+                    if (-not $process.WaitForExit(3000)) { throw 'The existing d8sleep desktop server could not be verified.' }
+                    $process.Dispose()
+                    $process = $null
+                }
+            }
+        }
+
+        $python = Find-Python
+        $identity = Start-BackgroundChild $python ('-u "' + $entryPath + '" --managed-logs --desktop') $projectDir -Managed
+        $childId, $created = $identity -split ' ', 2
+        $process = Get-Process -Id $childId -ErrorAction SilentlyContinue
+        if (-not $process -or $process.StartTime.ToFileTimeUtc() -ne [long]$created) {
+            throw "d8sleep exited before its desktop server was ready. Check $errPath."
+        }
+        $started = $true
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        while (-not $process.HasExited -and $watch.ElapsedMilliseconds -lt 10000) {
+            $state = Read-DesktopState
+            if ($state -and (Test-DesktopReady $state $process)) {
+                Open-Desktop (Get-DesktopUrl $state.port) $Candidate $Arguments
+                return
+            }
+            Start-Sleep -Milliseconds 200
+        }
+        throw "d8sleep did not start a verified desktop listener. Check $errPath."
+    } catch {
+        if ($started) {
+            if (-not $process.HasExited) {
+                $process.Kill()
+                if (-not $process.WaitForExit(3000)) { throw 'The failed desktop server did not exit after cleanup.' }
+            }
+            $state = Read-DesktopState
+            if ($state -and $state.pid -eq $process.Id) {
+                Remove-Item -LiteralPath $desktopPath -ErrorAction SilentlyContinue
+            }
+        }
+        throw
+    } finally {
+        if ($process) { $process.Dispose() }
+    }
+}
+
+
+try {
     if ($Action -ne 'stop') { Add-Type -AssemblyName System.Net.Http }
     # Serialize starts and stops for this checkout.
     $sha = [Security.Cryptography.SHA256]::Create()
@@ -348,25 +558,23 @@ try {
         }
         if (-not $locked) { throw 'Timed out waiting for another d8sleep startup or shutdown.' }
 
-        Move-LegacyPid
         switch ($Action) {
-            'stop' { Stop-Server }
-            'start' { Start-Server (Get-ConfiguredPort) }
+            'stop' { Move-LegacyPid; Stop-Server }
+            'start' { Move-LegacyPid; Start-Server (Get-ConfiguredPort) }
+            'ui' { Start-Desktop }
             'launch' {
                 if ($BrowserPathBase64) {
                     $BrowserPath = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($BrowserPathBase64))
                 }
-                if (-not $BrowserPath -or -not $BrowserArgumentsBase64) { throw 'The PWA shortcut is incomplete.' }
-                $browserArguments = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($BrowserArgumentsBase64))
-                Start-Server (Get-ConfiguredPort)
+                $browserArguments = if ($BrowserArgumentsBase64) {
+                    [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($BrowserArgumentsBase64))
+                }
+                Start-Desktop $BrowserPath $browserArguments
             }
         }
     } finally {
         if ($locked) { $mutex.ReleaseMutex() }
         $mutex.Dispose()
-    }
-    if ($Action -eq 'launch') {
-        [void](Start-BackgroundChild $BrowserPath $browserArguments (Get-Location).ProviderPath)
     }
 } catch {
     if ($Action -eq 'launch') {

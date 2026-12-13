@@ -11,21 +11,25 @@ EIGHT_EMAIL=
 EIGHT_PASSWORD=
 ```
 
-On Windows, run `start.bat` from this folder to start the app in the background, `stop.bat` to stop that instance, or `restart.bat` to restart it. All three return to the command prompt. Alternatively run `python -m src.server` in a terminal and stop it with Ctrl+C. Open http://localhost:8787 on the host computer. On a phone on the same trusted home network, open `http://<computer-LAN-IP>:8787`. Allow Python through the Windows firewall for private networks if needed. The host must remain running.
+On Windows, double-click **d8sleep.vbs** or run `pod.bat ui` to start the dashboard and open it from one command. The dashboard listens only on this computer. If the configured port is busy, d8sleep uses an available port. It reopens the same desktop server when it's still active and stops about 90 seconds after the last page stops sending heartbeats. The desktop launcher opens an installed d8sleep app when its browser profile and origin match the listener. Otherwise it opens the verified address in your default browser.
+
+### Home network access
+
+Run `start.bat` from this folder to start the app in the background, `stop.bat` to stop that instance, or `restart.bat` to restart it. All three return to the command prompt. Alternatively run `python -m src.server` in a terminal and stop it with Ctrl+C. Open http://localhost:8787 on the host computer. On a phone on the same trusted home network, open `http://<computer-LAN-IP>:8787`. Allow Python through the Windows firewall for private networks if needed. The host must remain running.
 
 The server and Windows launcher use an explicit process `PORT` first, then the optional integer `port` in `config/server.json`, then a legacy dotenv `PORT`, and finally 8787. Ports must be between 1 and 65535. To use a lower-priority setting, remove the higher-priority setting. An explicitly empty process `PORT` is an error. The Windows launcher uses the checkout's Python runtime to read `config/server.json` when no process override is set, even if the server is already running.
 
-Settings → Stop when idle defaults to Never. You can select a timeout or enter 5–1440 minutes; the server stops after that long without an active browser page or request. Open pages send periodic heartbeats, including in background tabs, though browsers or devices that suspend a tab may stop sending them. Change the setting from the host computer. After an idle shutdown, reopen d8sleep from a configured Windows shortcut or run `start.bat`.
+Settings → Stop when idle defaults to Never. You can select a timeout or enter 5–1440 minutes; the server stops after that long without an active browser page or request. Open pages send periodic heartbeats, including in background tabs, though browsers or devices that suspend a tab may stop sending them. Change the setting from the host computer. After an idle shutdown, run `start.bat` to resume home network access.
 
 Account credentials and tokens remain on the server and CLI host. The app uses HTTP and permits anyone on the trusted home network who can reach it to control the Pod. Use it on your trusted home network. Add the optional `EIGHT_CLIENT_ID` and `EIGHT_CLIENT_SECRET` to the same credentials file to override the community client's public values. The app ignores inherited Eight Sleep variables, and Git ignores `config/secrets/`.
 
 The web control and CLI use the app-style -10 to +10 scale; each step maps to 10 units on the unofficial API scale (-100 to +100). Non-integer readings are displayed without rounding away the reported value. The API reports device and target **levels**, not a verified thermometer reading. The degree estimate uses a community mapping and may not match the actual bed temperature. The app does not change alarm, base, or sleep-stage settings. Dual-side control depends on which user IDs the account can access.
 
-The Windows launcher stores its PID in `data/d8sleep.pid`. Active and rotated server logs live in `data/logs/`. Chart and idle preferences live in `config/prefs.json` and `config/idle.json`. The app checks for older settings and dotenv files on startup and uses the legacy credentials file as a fallback during migration. On Windows the launcher also moves an old-only PID file before starting or stopping the server.
+The home network launcher stores its PID in `data/d8sleep.pid`. The desktop server publishes its PID and port to `data/d8sleep-desktop.json` while it runs. Active and rotated server logs live in `data/logs/`. Chart and idle preferences live in `config/prefs.json` and `config/idle.json`. The app checks for older settings and dotenv files on startup and uses the legacy credentials file as a fallback during migration. On Windows the launcher also moves an old-only PID file before starting or stopping the server.
 
-## Install on Windows
+## Optional app window on Windows
 
-With the server running, open http://localhost:8787 (or your configured port) in Edge or Chrome. In the browser menu, look for **Install d8sleep**. In Edge, check **Apps**. In Chrome, check **Cast, save, and share**.
+Open the desktop dashboard using the verified 127.0.0.1 address in Edge or Chrome. In the browser menu, look for **Install d8sleep**. In Edge, check **Apps**. In Chrome, check **Cast, save, and share**.
 
 From this folder, run the following once to enable backend startup from the installed desktop and Windows Start menu shortcuts:
 
@@ -33,7 +37,7 @@ From this folder, run the following once to enable backend startup from the inst
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-pwa-launcher.ps1
 ```
 
-Open **d8sleep** from either shortcut. The launcher starts the Python backend in the background if needed, then opens the installed app in its existing browser profile. Run the command again to migrate shortcuts configured by an older version, or if the browser recreates them after an update or reinstall. To restore the browser's original shortcut targets, append `-Restore` to the command.
+Open **d8sleep** from either shortcut. The launcher starts the desktop server in the background if needed. The installed app is eligible when it matches the verified desktop origin. An app installed via localhost or on a port currently in use opens the verified desktop address in your default browser instead. Run the command again to migrate shortcuts configured by an older version, or if the browser recreates them after an update or reinstall. To restore the browser's original shortcut targets, append `-Restore` to the command.
 
 ## Sleep session archive
 
@@ -56,7 +60,7 @@ pod.bat left -5 ui
 pod.bat ui status
 ```
 
-`ui` opens the installed d8sleep PWA using its Windows Start menu or desktop shortcut. Use it alone or put it anywhere in a power, level, or status command. A combined command runs the Pod action first, then attempts to open the PWA even if the action fails. It returns a nonzero exit code if either step fails. Configure the shortcut as described in [Install on Windows](#install-on-windows) so it starts the backend when needed.
+`ui` opens the desktop dashboard. Use it alone or put it anywhere in a power, level, or status command. A combined command runs the Pod action first, then attempts to open the dashboard even if the action fails. It returns a nonzero exit code if either step fails.
 
 The optional side comes first. Use `left`, `right`, or `solo` to target one side. Bare `pod.bat off` sends an off request to every discovered side. If a request fails, the command reports that side, attempts the remaining sides, and exits nonzero. It also exits nonzero when it discovers zero sides.
 
