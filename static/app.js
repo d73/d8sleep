@@ -688,8 +688,9 @@ async function loadIdle() {
   try {
     const data = await api('/api/idle');
     if (data.managed && typeof EventSource === 'function') {
-      const page = new EventSource('/api/desktop-page');
-      window.addEventListener('pagehide', () => page.close(), { once: true });
+      const display = document.createElement('script');
+      display.src = '/desktop-start.js';
+      document.head.append(display);
     }
     if (data.managed) return;
     if (!Number.isInteger(data.minutes) || typeof data.readonly !== 'boolean') {

@@ -3,7 +3,8 @@ param(
     [string]$BrowserPath,
     [string]$BrowserArgumentsBase64,
     [string]$BrowserPathBase64,
-    [switch]$FromShortcut
+    [switch]$FromShortcut,
+    [switch]$AwaitDisplay
 )
 $ErrorActionPreference = 'Stop'
 $projectDir = Split-Path -Parent $PSScriptRoot
@@ -16,6 +17,45 @@ $pidPath = Join-Path $dataDir 'd8sleep.pid'
 $desktopPath = Join-Path $dataDir 'd8sleep-desktop.json'
 $legacyPidPath = Join-Path $projectDir '.d8sleep.pid'
 $errPath = Join-Path $dataDir 'logs\d8sleep-server-error.log'
+
+function Open-PrivateDisplayPipe {
+    # The native launcher passes a process-local handle, separate from stdio.
+    # Remove its bootstrap value and clear inheritance before starting any child.
+    $encodedHandle = $env:D8SLEEP_DISPLAY_PIPE
+    Remove-Item Env:D8SLEEP_DISPLAY_PIPE -ErrorAction SilentlyContinue
+    $value = 0L
+    if (-not [long]::TryParse($encodedHandle, [Globalization.NumberStyles]::None,
+        [Globalization.CultureInfo]::InvariantCulture, [ref]$value) -or $value -le 0) {
+        throw 'Missing native display acknowledgment pipe.'
+    }
+    # Bind in-process because Add-Type can start a compiler.
+    $assemblyName = [Reflection.AssemblyName]::new('D8SleepDisplayPipe')
+    $assembly = [AppDomain]::CurrentDomain.DefineDynamicAssembly($assemblyName, [Reflection.Emit.AssemblyBuilderAccess]::Run)
+    $type = $assembly.DefineDynamicModule('Native').DefineType('DisplayPipeNative')
+    $flags = [Reflection.MethodAttributes]'Public, Static, PinvokeImpl'
+    $signatures = @(
+        @{ Name = 'GetFileType'; Result = [uint32]; Parameters = [type[]]@([IntPtr]) }
+        @{ Name = 'SetHandleInformation'; Result = [bool]; Parameters = [type[]]@([IntPtr], [uint32], [uint32]) }
+    )
+    foreach ($signature in $signatures) {
+        $method = $type.DefinePInvokeMethod($signature.Name, 'kernel32.dll', $flags,
+            [Reflection.CallingConventions]::Standard, $signature.Result, $signature.Parameters,
+            [Runtime.InteropServices.CallingConvention]::Winapi, [Runtime.InteropServices.CharSet]::None)
+        $method.SetImplementationFlags($method.GetMethodImplementationFlags() -bor [Reflection.MethodImplAttributes]::PreserveSig)
+    }
+    $native = $type.CreateType()
+    $writer = [IntPtr]::new($value)
+    if ($native::GetFileType($writer) -ne 3 -or -not $native::SetHandleInformation($writer, 1, 0)) {
+        throw 'Could not isolate the native display acknowledgment pipe.'
+    }
+    $handle = [Microsoft.Win32.SafeHandles.SafeFileHandle]::new($writer, $true)
+    try {
+        return [IO.FileStream]::new($handle, [IO.FileAccess]::Write)
+    } catch {
+        $handle.Dispose()
+        throw
+    }
+}
 
 function Move-LegacyPid {
     if (-not [IO.File]::Exists($legacyPidPath) -or (Test-Path -LiteralPath $pidPath)) { return }
@@ -386,12 +426,14 @@ function Get-DesktopActivation($State, [Diagnostics.Process]$Process, [switch]$R
             $identity.pid -ne $State.pid -or $identity.port -ne $State.port -or $Process.HasExited -or
             -not (Test-DesktopListener $State.port $Process.Id)) { return $null }
         if ($RetryFailed) { $http.DefaultRequestHeaders.Add('X-D8Sleep-Retry', '1') }
+        if ($AwaitDisplay) { $http.DefaultRequestHeaders.Add('X-D8Sleep-Display', '1') }
         $reservation = $http.PostAsync($url + 'api/desktop-activation', $null).GetAwaiter().GetResult()
         try {
             if (-not $reservation.IsSuccessStatusCode) { return $null }
             $result = $reservation.Content.ReadAsStringAsync().GetAwaiter().GetResult() | ConvertFrom-Json
             if ($result.pid -is [int] -and $result.port -is [int] -and $result.activate -is [bool] -and
                 $result.pid -eq $State.pid -and $result.port -eq $State.port -and
+                (-not $AwaitDisplay -or ($result.displayAttempt -is [string] -and $result.displayAttempt -cmatch '\A[A-Za-z0-9_-]{43}\z')) -and
                 -not $Process.HasExited -and (Test-DesktopListener $State.port $Process.Id)) { return $result }
         } finally {
             $reservation.Dispose()
@@ -401,6 +443,56 @@ function Get-DesktopActivation($State, [Diagnostics.Process]$Process, [switch]$R
     } finally {
         $http.Dispose()
     }
+}
+
+function Wait-DesktopDisplay($Display) {
+    $process = Get-Process -Id $Display.Pid -ErrorAction SilentlyContinue
+    if (-not $process) { return $false }
+    try {
+        if ($process.StartTime.ToFileTimeUtc() -ne $Display.Created -or
+            -not (Test-DesktopListener $Display.Port $Display.Pid)) { return $false }
+
+        $handler = [Net.Http.HttpClientHandler]::new()
+        $handler.UseProxy = $false
+        $handler.AllowAutoRedirect = $false
+        $http = [Net.Http.HttpClient]::new($handler)
+        $http.Timeout = [TimeSpan]::FromSeconds(1)
+        $http.MaxResponseContentBufferSize = 1024
+        $http.DefaultRequestHeaders.Add('X-D8Sleep-Launcher', '1')
+        $url = (Get-DesktopUrl $Display.Port) + 'api/desktop-display-status'
+        $payload = @{ attempt = $Display.Attempt } | ConvertTo-Json -Compress
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        try {
+            while (-not $process.HasExited -and $watch.ElapsedMilliseconds -lt 18000) {
+                $content = [Net.Http.StringContent]::new($payload, [Text.Encoding]::UTF8, 'application/json')
+                try {
+                    $reply = $http.PostAsync($url, $content).GetAwaiter().GetResult()
+                    try {
+                        if (-not $reply.IsSuccessStatusCode) { return $false }
+                        $result = $reply.Content.ReadAsStringAsync().GetAwaiter().GetResult() | ConvertFrom-Json
+                        if ($result.pid -isnot [int] -or $result.port -isnot [int] -or
+                            $result.pid -ne $Display.Pid -or $result.port -ne $Display.Port) { return $false }
+                        if ($result.display -ceq 'visible') {
+                            return -not $process.HasExited -and (Test-DesktopListener $Display.Port $Display.Pid)
+                        }
+                        if ($result.display -cne 'pending') { return $false }
+                    } finally {
+                        $reply.Dispose()
+                    }
+                } finally {
+                    $content.Dispose()
+                }
+                Start-Sleep -Milliseconds 125
+            }
+        } finally {
+            $http.Dispose()
+        }
+    } catch {
+        return $false
+    } finally {
+        $process.Dispose()
+    }
+    return $false
 }
 
 function Get-DesktopAppId([string]$Url) {
@@ -529,6 +621,10 @@ function Start-Desktop([string]$Candidate, [string]$Arguments) {
                 if ($process) { $activation = Get-DesktopActivation $state $process -RetryFailed }
                 if ($activation) {
                     if ($activation.activate) { Open-Desktop (Get-DesktopUrl $state.port) $Candidate $Arguments }
+                    if ($AwaitDisplay) {
+                        return @{ Pid = $process.Id; Created = $process.StartTime.ToFileTimeUtc()
+                            Port = $state.port; Attempt = $activation.displayAttempt }
+                    }
                     return
                 }
                 if ($process) {
@@ -555,6 +651,10 @@ function Start-Desktop([string]$Candidate, [string]$Arguments) {
                 $activation = Get-DesktopActivation $state $process
                 if ($activation) {
                     if ($activation.activate) { Open-Desktop (Get-DesktopUrl $state.port) $Candidate $Arguments }
+                    if ($AwaitDisplay) {
+                        return @{ Pid = $process.Id; Created = $process.StartTime.ToFileTimeUtc()
+                            Port = $state.port; Attempt = $activation.displayAttempt }
+                    }
                     return
                 }
             }
@@ -579,8 +679,15 @@ function Start-Desktop([string]$Candidate, [string]$Arguments) {
 }
 
 
+$displayPipe = $null
 try {
-    if ($Action -ne 'stop') { Add-Type -AssemblyName System.Net.Http }
+    if ($Action -ne 'stop') {
+        if ($AwaitDisplay) {
+            if ($Action -ne 'launch') { throw 'Display acknowledgment requires a desktop launch.' }
+            $displayPipe = Open-PrivateDisplayPipe
+        }
+        Add-Type -AssemblyName System.Net.Http
+    }
     # Serialize starts and stops for this checkout.
     $sha = [Security.Cryptography.SHA256]::Create()
     try {
@@ -609,18 +716,27 @@ try {
                 $browserArguments = if ($BrowserArgumentsBase64) {
                     [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($BrowserArgumentsBase64))
                 }
-                Start-Desktop $BrowserPath $browserArguments
+                $display = Start-Desktop $BrowserPath $browserArguments
             }
         }
     } finally {
         if ($locked) { $mutex.ReleaseMutex() }
         $mutex.Dispose()
     }
+    if ($AwaitDisplay) {
+        if (-not $display) { throw 'Dashboard launch did not return a verified display attempt.' }
+        if (-not (Wait-DesktopDisplay $display)) { exit 2 }
+        $message = [Text.Encoding]::ASCII.GetBytes("D8SLEEP_DISPLAYED`r`n")
+        $displayPipe.Write($message, 0, $message.Length)
+        $displayPipe.Flush()
+    }
 } catch {
-    if ($Action -eq 'launch') {
+    if ($Action -eq 'launch' -and -not $AwaitDisplay) {
         $dialog = New-Object -ComObject WScript.Shell
         [void]$dialog.Popup($_.Exception.Message, 0, 'd8sleep could not open', 16)
     }
     Write-Error $_
     exit 1
+} finally {
+    if ($displayPipe) { $displayPipe.Dispose() }
 }

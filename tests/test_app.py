@@ -245,6 +245,78 @@ class ClientTests(unittest.TestCase):
         self.client.temperature('left')
         self.assertEqual(sum('/tokens' in c[1] for c in self.fake.calls), 2)
 
+class DesktopDisplayTests(unittest.TestCase):
+    def setUp(self):
+        self.http = server.DesktopServer(0)
+        self.thread = threading.Thread(target=self.http.serve_forever)
+        self.thread.start()
+        self.addCleanup(self.finish)
+
+    def finish(self):
+        self.http.shutdown()
+        self.thread.join()
+        self.http.server_close()
+
+    def post(self, path, body=None, **headers):
+        with closing(HTTPConnection('127.0.0.1', self.http.server_port, timeout=3)) as conn:
+            conn.request('POST', path, json.dumps(body) if body is not None else None,
+                         {'Content-Type': 'application/json', **headers})
+            response = conn.getresponse()
+            return response.status, json.loads(response.read())
+
+    def activate(self):
+        status, response = self.post('/api/desktop-activation', **{
+            'X-D8Sleep-Launcher': '1', 'X-D8Sleep-Display': '1',
+        })
+        self.assertEqual(status, 200)
+        return response
+
+    def acknowledged(self, challenge, site='same-origin'):
+        return self.post('/api/desktop-display-ack', {'challenge': challenge}, **{
+            'Sec-Fetch-Site': site,
+        })
+
+    def display_status(self, attempt, **headers):
+        status, reply = self.post('/api/desktop-display-status', {'attempt': attempt}, **{
+            'X-D8Sleep-Launcher': '1', **headers,
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual(reply['port'], self.http.server_port)
+        return reply['display']
+
+    def test_activation_supersedes_challenge_and_single_use_ack_is_private(self):
+        old = self.activate()
+        old_challenge = self.http.display_challenge()
+        current = self.activate()
+        challenge = self.http.display_challenge()
+        self.assertTrue(old['activate'])
+        self.assertFalse(current['activate'])
+        self.assertNotEqual(old['displayAttempt'], current['displayAttempt'])
+        self.assertNotEqual(old_challenge, challenge)
+        self.assertNotEqual(challenge, current['displayAttempt'])
+        self.assertEqual(self.display_status(old['displayAttempt']), 'expired')
+        self.assertEqual(self.display_status(current['displayAttempt']), 'pending')
+        self.assertEqual(self.acknowledged(old_challenge)[0], 409)
+        self.assertEqual(self.acknowledged(challenge, 'same-site')[0], 403)
+        self.assertEqual(self.acknowledged('é' * 43)[0], 409)
+        status, _ = self.post('/api/desktop-display-status', {'attempt': current['displayAttempt']},
+                              **{'X-D8Sleep-Launcher': '1', 'Sec-Fetch-Site': 'same-origin'})
+        self.assertEqual(status, 403)
+        self.assertEqual(self.acknowledged(challenge), (200, {'acknowledged': True}))
+        self.assertIsNone(self.http.display_challenge())
+        self.assertEqual(self.acknowledged(challenge)[0], 409)
+        self.assertEqual(self.display_status(current['displayAttempt']), 'visible')
+        self.assertEqual(self.display_status(current['displayAttempt']), 'expired')
+        self.assertEqual(self.http.phase(), 'starting')
+
+    def test_challenge_expires_before_ack(self):
+        with patch.object(server, 'DISPLAY_ACK_SECONDS', 0):
+            activation = self.activate()
+        self.assertIsNone(self.http.display_challenge())
+        self.assertEqual(self.display_status(activation['displayAttempt']), 'expired')
+        self.assertIsNone(self.http.display_attempt)
+
+
 class ServerTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

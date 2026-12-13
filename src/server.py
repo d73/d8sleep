@@ -1,8 +1,10 @@
+from hmac import compare_digest
 import errno
 import ipaddress
 import json
 import os
 import re
+import secrets
 import select
 import socket
 import sys
@@ -33,6 +35,8 @@ DESKTOP_STATE_PATH = ROOT / 'data' / 'd8sleep-desktop.json'
 DESKTOP_GRACE_SECONDS = 90
 DESKTOP_START_SECONDS = 15
 DESKTOP_ACTIVATION_SECONDS = 15
+DISPLAY_ACK_SECONDS = 18
+DISPLAY_TOKEN = re.compile(r'[A-Za-z0-9_-]{43}')
 DESKTOP_START_ROUTES = {
     '/': ('desktop-start.html', 'text/html; charset=utf-8'),
     '/desktop-start.css': ('desktop-start.css', 'text/css; charset=utf-8'),
@@ -148,6 +152,7 @@ class DesktopServer(IdleServer):
         self.initializing = False
         self.pending_until = 0
         self.pages = set()
+        self.display_attempt = None
 
     def phase(self):
         with self.activity_lock:
@@ -184,7 +189,7 @@ class DesktopServer(IdleServer):
             with self.activity_lock:
                 self.initializing = False
 
-    def reserve_activation(self, *, retry=False):
+    def reserve_activation(self, *, retry=False, require_display=False):
         with self.activity_lock:
             if not self.heartbeat():
                 return None
@@ -193,10 +198,45 @@ class DesktopServer(IdleServer):
                 # A trusted launcher may retry. A browser status request never does.
                 self.start_initializing()
             self.pages = {page for page in self.pages if connected(page)}
-            if self.pages or pending:
+            activate = not (self.pages or pending)
+            if activate:
+                self.pending_until = time.monotonic() + DESKTOP_ACTIVATION_SECONDS
+            result = {'activate': activate}
+            if require_display:
+                attempt = secrets.token_urlsafe(32)
+                self.display_attempt = (attempt, secrets.token_urlsafe(32), time.monotonic() + DISPLAY_ACK_SECONDS)
+                result['displayAttempt'] = attempt
+            return result
+
+    def active_display(self):
+        # Caller holds activity_lock. The attempt ID remains available for the
+        # controller until it consumes a successful acknowledgment or expires.
+        if self.display_attempt and time.monotonic() >= self.display_attempt[2]:
+            self.display_attempt = None
+        return self.display_attempt
+
+    def display_challenge(self):
+        with self.activity_lock:
+            active = self.active_display()
+            return active[1] if active else None
+
+    def acknowledge_display(self, challenge):
+        with self.activity_lock:
+            active = self.active_display()
+            if not active or not active[1] or not compare_digest(active[1], challenge):
                 return False
-            self.pending_until = time.monotonic() + DESKTOP_ACTIVATION_SECONDS
+            self.display_attempt = (active[0], None, active[2])
             return True
+
+    def take_display_status(self, attempt):
+        with self.activity_lock:
+            active = self.active_display()
+            if not active or not compare_digest(active[0], attempt):
+                return 'expired'
+            if active[1] is not None:
+                return 'pending'
+            self.display_attempt = None
+            return 'visible'
 
     def attach_page(self, connection):
         with self.activity_lock:
@@ -231,6 +271,7 @@ class DesktopServer(IdleServer):
 
     def idle_expired(self):
         with self.activity_lock:
+            self.active_display()
             if self.active_requests or time.monotonic() - self.last_heartbeat < DESKTOP_GRACE_SECONDS:
                 return False
             self.closing = True
@@ -447,7 +488,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Cache-Control', 'no-store')
             self.end_headers()
             while connected(self.connection):
-                self.wfile.write(b': connected\n\n')
+                challenge = self.server.display_challenge()
+                if challenge:
+                    self.wfile.write(f'event: display\ndata: {challenge}\n\n'.encode('ascii'))
+                else:
+                    self.wfile.write(b': connected\n\n')
                 self.wfile.flush()
                 if select.select([self.connection], [], [], 1)[0]:
                     break
@@ -562,15 +607,41 @@ class Handler(BaseHTTPRequestHandler):
                 current.set_power(data.get('side'), data.get('on'))
             return self.status_response(current, readonly=False)
 
+    def display_token(self, key):
+        try:
+            data = self.read_json()
+        except (ValueError, OSError):
+            return None
+        value = data.get(key) if isinstance(data, dict) else None
+        return value if isinstance(value, str) and DISPLAY_TOKEN.fullmatch(value) else None
+
     def do_POST(self):
-        if self.path == '/api/desktop-activation' and isinstance(self.server, DesktopServer):
+        desktop = isinstance(self.server, DesktopServer)
+        if desktop and self.path == '/api/desktop-display-ack':
+            if (not self.allowed_host_origin() or self.headers.get_all('Sec-Fetch-Site') != ['same-origin']
+                    or self.headers.get('Content-Type') != 'application/json'):
+                return self.send(403, {'error': 'Page acknowledgment is not allowed.'})
+            token = self.display_token('challenge')
+            if not token or not self.server.acknowledge_display(token):
+                return self.send(409, {'acknowledged': False})
+            return self.send(200, {'acknowledged': True})
+        if desktop and self.path == '/api/desktop-display-status':
+            if not self.allowed_host_origin() or not self.launcher_request():
+                return self.send(403, {'error': 'Launcher status request is required.'})
+            attempt = self.display_token('attempt')
+            if not attempt:
+                return self.send(400, {'error': 'Invalid display status request.'})
+            phase = self.server.take_display_status(attempt)
+            return self.send(200, {'pid': os.getpid(), 'port': self.server.server_port, 'display': phase})
+        if desktop and self.path == '/api/desktop-activation':
             if not self.allowed_host_origin() or not self.launcher_request():
                 return self.send(403, {'error': 'Launcher activation request is required.'})
             retry = self.headers.get_all('X-D8Sleep-Retry') == ['1']
-            activate = self.server.reserve_activation(retry=retry)
-            if activate is None:
+            display = self.headers.get_all('X-D8Sleep-Display') == ['1']
+            activation = self.server.reserve_activation(retry=retry, require_display=display)
+            if activation is None:
                 return self.send(503, {'error': 'd8sleep is stopping.'})
-            return self.send(200, {'pid': os.getpid(), 'port': self.server.server_port, 'activate': activate})
+            return self.send(200, {'pid': os.getpid(), 'port': self.server.server_port, **activation})
         if self.desktop_start_state() != 'ready':
             return self.send(503, {'error': 'Dashboard unavailable.'})
         if not self.require_local_json():
