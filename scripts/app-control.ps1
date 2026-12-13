@@ -18,6 +18,45 @@ $desktopPath = Join-Path $dataDir 'd8sleep-desktop.json'
 $legacyPidPath = Join-Path $projectDir '.d8sleep.pid'
 $errPath = Join-Path $dataDir 'logs\d8sleep-server-error.log'
 
+function Open-PrivateDisplayPipe {
+    # The native launcher passes a process-local handle, separate from stdio.
+    # Remove its bootstrap value and clear inheritance before starting any child.
+    $encodedHandle = $env:D8SLEEP_DISPLAY_PIPE
+    Remove-Item Env:D8SLEEP_DISPLAY_PIPE -ErrorAction SilentlyContinue
+    $value = 0L
+    if (-not [long]::TryParse($encodedHandle, [Globalization.NumberStyles]::None,
+        [Globalization.CultureInfo]::InvariantCulture, [ref]$value) -or $value -le 0) {
+        throw 'Missing native display acknowledgment pipe.'
+    }
+    # Bind in-process because Add-Type can start a compiler.
+    $assemblyName = [Reflection.AssemblyName]::new('D8SleepDisplayPipe')
+    $assembly = [AppDomain]::CurrentDomain.DefineDynamicAssembly($assemblyName, [Reflection.Emit.AssemblyBuilderAccess]::Run)
+    $type = $assembly.DefineDynamicModule('Native').DefineType('DisplayPipeNative')
+    $flags = [Reflection.MethodAttributes]'Public, Static, PinvokeImpl'
+    $signatures = @(
+        @{ Name = 'GetFileType'; Result = [uint32]; Parameters = [type[]]@([IntPtr]) }
+        @{ Name = 'SetHandleInformation'; Result = [bool]; Parameters = [type[]]@([IntPtr], [uint32], [uint32]) }
+    )
+    foreach ($signature in $signatures) {
+        $method = $type.DefinePInvokeMethod($signature.Name, 'kernel32.dll', $flags,
+            [Reflection.CallingConventions]::Standard, $signature.Result, $signature.Parameters,
+            [Runtime.InteropServices.CallingConvention]::Winapi, [Runtime.InteropServices.CharSet]::None)
+        $method.SetImplementationFlags($method.GetMethodImplementationFlags() -bor [Reflection.MethodImplAttributes]::PreserveSig)
+    }
+    $native = $type.CreateType()
+    $writer = [IntPtr]::new($value)
+    if ($native::GetFileType($writer) -ne 3 -or -not $native::SetHandleInformation($writer, 1, 0)) {
+        throw 'Could not isolate the native display acknowledgment pipe.'
+    }
+    $handle = [Microsoft.Win32.SafeHandles.SafeFileHandle]::new($writer, $true)
+    try {
+        return [IO.FileStream]::new($handle, [IO.FileAccess]::Write)
+    } catch {
+        $handle.Dispose()
+        throw
+    }
+}
+
 function Move-LegacyPid {
     if (-not [IO.File]::Exists($legacyPidPath) -or (Test-Path -LiteralPath $pidPath)) { return }
     try {
@@ -640,9 +679,15 @@ function Start-Desktop([string]$Candidate, [string]$Arguments) {
 }
 
 
+$displayPipe = $null
 try {
-    if ($Action -ne 'stop') { Add-Type -AssemblyName System.Net.Http }
-    if ($AwaitDisplay -and $Action -ne 'launch') { throw 'Display acknowledgment requires a desktop launch.' }
+    if ($Action -ne 'stop') {
+        if ($AwaitDisplay) {
+            if ($Action -ne 'launch') { throw 'Display acknowledgment requires a desktop launch.' }
+            $displayPipe = Open-PrivateDisplayPipe
+        }
+        Add-Type -AssemblyName System.Net.Http
+    }
     # Serialize starts and stops for this checkout.
     $sha = [Security.Cryptography.SHA256]::Create()
     try {
@@ -681,7 +726,9 @@ try {
     if ($AwaitDisplay) {
         if (-not $display) { throw 'Dashboard launch did not return a verified display attempt.' }
         if (-not (Wait-DesktopDisplay $display)) { exit 2 }
-        [Console]::Out.WriteLine('D8SLEEP_DISPLAYED')
+        $message = [Text.Encoding]::ASCII.GetBytes("D8SLEEP_DISPLAYED`r`n")
+        $displayPipe.Write($message, 0, $message.Length)
+        $displayPipe.Flush()
     }
 } catch {
     if ($Action -eq 'launch' -and -not $AwaitDisplay) {
@@ -690,4 +737,6 @@ try {
     }
     Write-Error $_
     exit 1
+} finally {
+    if ($displayPipe) { $displayPipe.Dispose() }
 }

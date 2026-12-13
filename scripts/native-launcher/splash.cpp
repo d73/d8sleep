@@ -130,17 +130,29 @@ bool acquireLock(Handle& lock, const std::wstring& directory) {
     return lock && !existing;
 }
 
-std::vector<wchar_t> childEnvironment() {
-    std::vector<wchar_t> result;
+std::vector<wchar_t> childEnvironment(HANDLE writer) {
+    constexpr wchar_t pipeVariable[] = L"D8SLEEP_DISPLAY_PIPE=";
     const auto block = GetEnvironmentStringsW();
     if (!block) return {};
+    std::vector<std::wstring> entries;
     for (auto entry = block; *entry; entry += wcslen(entry) + 1) {
         const auto length = wcslen(entry);
         if (length >= 6 && CompareStringOrdinal(entry, 6, L"EIGHT_", 6, TRUE) == CSTR_EQUAL) continue;
-        result.insert(result.end(), entry, entry + length + 1);
+        constexpr int prefix = ARRAYSIZE(pipeVariable) - 1;
+        if (length >= prefix && CompareStringOrdinal(entry, prefix, pipeVariable, prefix, TRUE) == CSTR_EQUAL)
+            continue;
+        entries.emplace_back(entry);
     }
     FreeEnvironmentStringsW(block);
-    if (result.empty()) result.push_back(L'\0');
+    entries.emplace_back(std::wstring(pipeVariable) + std::to_wstring(reinterpret_cast<UINT_PTR>(writer)));
+    std::sort(entries.begin(), entries.end(), [](const std::wstring& left, const std::wstring& right) {
+        return CompareStringOrdinal(left.c_str(), -1, right.c_str(), -1, TRUE) == CSTR_LESS_THAN;
+    });
+    std::vector<wchar_t> result;
+    for (const auto& entry : entries) {
+        result.insert(result.end(), entry.begin(), entry.end());
+        result.push_back(L'\0');
+    }
     result.push_back(L'\0');
     return result;
 }
@@ -168,7 +180,7 @@ bool startController(Splash& splash) {
     Handle errors(CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
                              &inherit, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
     if (!input || !errors) return false;
-    auto environment = childEnvironment();
+    auto environment = childEnvironment(writer.get());
     if (environment.empty()) return false;
 
     SIZE_T size = 0;
@@ -187,7 +199,7 @@ bool startController(Splash& splash) {
         info.StartupInfo.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
         info.StartupInfo.wShowWindow = SW_HIDE;
         info.StartupInfo.hStdInput = input.get();
-        info.StartupInfo.hStdOutput = writer.get();
+        info.StartupInfo.hStdOutput = errors.get();
         info.StartupInfo.hStdError = errors.get();
         info.lpAttributeList = attributes;
         created = CreateProcessW(shell.c_str(), command.data(), nullptr, nullptr, TRUE,
@@ -305,21 +317,33 @@ void poll(HWND window, Splash& splash) {
     if (splash.output) {
         DWORD code = STILL_ACTIVE;
         const bool exited = GetExitCodeProcess(splash.controller.get(), &code) && code != STILL_ACTIVE;
-        DWORD available = 0;
-        while (PeekNamedPipe(splash.output.get(), nullptr, 0, nullptr, &available, nullptr) && available) {
+        for (;;) {
+            DWORD available = 0;
+            if (!PeekNamedPipe(splash.output.get(), nullptr, 0, nullptr, &available, nullptr)) {
+                const DWORD error = GetLastError();
+                const bool eof = error == ERROR_BROKEN_PIPE || error == ERROR_PIPE_NOT_CONNECTED;
+                if (!eof || splash.acknowledgment != kDisplayed || (exited && code != 0))
+                    showFailure(window, splash, exited && code == 2);
+                else if (exited)
+                    DestroyWindow(window);
+                return;
+            }
+            if (!available) break;
             char buffer[64];
             DWORD read = 0;
             if (!ReadFile(splash.output.get(), buffer, (std::min)(available, static_cast<DWORD>(sizeof(buffer))),
-                          &read, nullptr)) break;
+                          &read, nullptr) || !read) {
+                showFailure(window, splash);
+                return;
+            }
             splash.acknowledgment.append(buffer, read);
             if (std::string_view(kDisplayed).substr(0, splash.acknowledgment.size()) != splash.acknowledgment) {
                 showFailure(window, splash);
                 return;
             }
         }
-        if (exited) {
-            if (code == 0 && splash.acknowledgment == kDisplayed) DestroyWindow(window);
-            else showFailure(window, splash);
+        if (exited && code != 0) {
+            showFailure(window, splash, code == 2);
             return;
         }
     }
