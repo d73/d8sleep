@@ -140,6 +140,13 @@ class DesktopServer(IdleServer):
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         super().server_bind()
 
+    def get_request(self):
+        connection, address = super().get_request()
+        # An idle speculative browser connection must not keep the listener
+        # alive after the last page stops sending heartbeats.
+        connection.settimeout(5)
+        return connection, address
+
     def heartbeat(self):
         with self.activity_lock:
             if self.closing:

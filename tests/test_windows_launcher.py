@@ -507,7 +507,10 @@ public static class PythonForwarder {
             self.assertEqual(self.desktop_request(state, '/api/heartbeat', headers={'Sec-Fetch-Site': 'same-origin'})[0], 200)
             headers = {'Origin': url.rstrip('/'), 'Content-Type': 'application/json'}
             self.assertEqual(self.desktop_request(state, '/api/idle', method='PUT', headers=headers, body='{"minutes":5}')[0], 403)
-            self.assert_desktop_exits(state)
+            # A browser may preconnect before it has an HTTP request to send.
+            # Leave that connection open while the last heartbeat expires.
+            with socket.create_connection(('127.0.0.1', state['port']), timeout=3):
+                self.assert_desktop_exits(state)
 
             self.run_ps(r'& .\scripts\app-control.ps1 ui')
             reopened = json.loads(self.desktop_state.read_text(encoding='utf-8'))
