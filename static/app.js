@@ -687,11 +687,14 @@ function showIdle(value) {
 async function loadIdle() {
   try {
     const data = await api('/api/idle');
+    if (data.managed) return;
+    $('idle-settings').hidden = false;
     idleWritable = !data.readonly;
     showIdle(data.minutes);
     idleSelect.disabled = !idleWritable;
     idleCustom.disabled = !idleWritable;
   } catch {
+    $('idle-settings').hidden = false;
     $('idle-error').textContent = 'Could not load idle timeout.';
   }
 }

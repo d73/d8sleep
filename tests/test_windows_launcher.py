@@ -1,5 +1,6 @@
 import base64
 import ctypes
+import hashlib
 import json
 import os
 import shutil
@@ -10,7 +11,9 @@ import tempfile
 import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -54,7 +57,7 @@ class WindowsLauncherTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.cleanup_checkout, temp)
-        self.project = Path(temp.name) / 'disposable checkout'
+        self.project = Path(temp.name) / 'disposable & checkout'
         self.project.mkdir()
         self.scripts = self.project / 'scripts'
         self.src = self.project / 'src'
@@ -242,47 +245,16 @@ using System.IO;
 public static class PythonSentinel {
     public static int Main(string[] args) {
         File.AppendAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "starts.txt"), args[0] + "\n");
-        return args[0] == "-c" ? 0 : 17;
+        if (args[0] != "-c") return 17;
+        string executable = System.Diagnostics.Process.GetCurrentProcess().MainModule.FileName;
+        Console.WriteLine(Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(executable)));
+        return 0;
     }
 }
 '@
         """)
         self.env['LOCALAPPDATA'] = str(local)
         return candidates / 'starts.txt'
-
-    def test_ready_launch_starts_no_python_processes(self):
-        self.require_script_host()
-        starts = self.python_sentinel()
-        (self.project / 'capture.vbs').write_text(r"""
-Dim fso, output, shell
-Set fso = CreateObject("Scripting.FileSystemObject")
-Set shell = CreateObject("WScript.Shell")
-Set output = fso.CreateTextFile(fso.BuildPath(fso.GetParentFolderName(WScript.ScriptFullName), "browser.txt"), True, True)
-output.WriteLine WScript.Arguments(0)
-output.WriteLine WScript.Arguments(1)
-output.WriteLine Len(shell.Environment("Process")("EIGHT_PASSWORD"))
-output.WriteLine shell.Environment("Process")("D8SLEEP_TEST_MARKER")
-output.Close
-""", encoding='ascii')
-        with manifest_server() as port:
-            (self.project / '.env').write_text('PORT=malformed', encoding='utf-8')
-            digits = ''.join(chr(ord(digit) + 0xFF10 - ord('0')) for digit in str(port))
-            self.env['PORT'] = '+' + '_'.join(digits)
-            self.env.update(EIGHT_PASSWORD='fixture-password', D8SLEEP_TEST_MARKER='kept')
-            arguments = f'//B //Nologo "{self.project / "capture.vbs"}" "Profile 2" "café %TEMP%"'
-            result = self.run_ps(
-                "function New-Object { throw 'Unexpected launcher error dialog' }; "
-                f"& .\\scripts\\app-control.ps1 launch -BrowserPathBase64 {encoded(str(self.wscript))} "
-                f"-BrowserArgumentsBase64 {encoded(arguments)}"
-            )
-            self.assertIn('d8sleep is already running.', result.stdout)
-        capture = self.project / 'browser.txt'
-        deadline = time.monotonic() + 10
-        while not capture.exists() and time.monotonic() < deadline:
-            time.sleep(0.05)
-        self.assertEqual(capture.read_text(encoding='utf-16').splitlines(), ['Profile 2', 'café %TEMP%', '0', 'kept'])
-        self.assertFalse(starts.exists(), f'Unexpected Python starts: {starts.read_text() if starts.exists() else ""}')
-        self.assertFalse(self.pid_file.exists())
 
     def test_port_file_precedence_and_child_exit(self):
         starts = self.python_sentinel()
@@ -376,36 +348,230 @@ $dispatch = $ast.EndBlock.Statements[-1].Extent.StartOffset
             self.assertIn('Set PORT in config/.env to a number from 1 to 65535.', ' '.join(result.stderr.split()))
             self.assertNotIn('fixture-private', result.stdout + result.stderr)
 
-    def test_ui_preserves_shortcut_arguments_working_directory_and_filters_environment(self):
-        self.require_script_host()
-        capture = self.project / 'ui.txt'
-        (self.project / 'capture-ui.vbs').write_text(r"""
-Dim files, shell, output
-Set files = CreateObject("Scripting.FileSystemObject")
-Set shell = CreateObject("WScript.Shell")
-Set output = files.CreateTextFile(files.BuildPath(files.GetParentFolderName(WScript.ScriptFullName), "ui.txt"), True, True)
-output.WriteLine WScript.Arguments(0)
-output.WriteLine shell.CurrentDirectory
-output.WriteLine Len(shell.Environment("Process")("EIGHT_CUSTOM"))
-output.Close
+    def setup_desktop_fixture(self):
+        for name in ('fsutil.py', 'retention.py', 'pod.py'):
+            shutil.copy2(ROOT / 'src' / name, self.src / name)
+        shutil.copy2(ROOT / 'src' / 'server.py', self.src / 'app_server.py')
+        for name in ('d8sleep.vbs', 'pod.bat'):
+            shutil.copy2(ROOT / name, self.project)
+        shutil.copytree(ROOT / 'static', self.project / 'static')
+        self.env['PATH'] = str(Path(sys.executable).parent) + os.pathsep + self.env['PATH']
+        local = self.project / 'fake-local'
+        local.mkdir()
+        self.env['LOCALAPPDATA'] = str(local)
+        credentials = self.project / 'config' / 'secrets' / '.env'
+        credentials.parent.mkdir(parents=True)
+        credentials.write_text('EIGHT_EMAIL=fixture\nEIGHT_PASSWORD=fixture\n', encoding='ascii')
+        (self.src / 'eight.py').write_text("""
+class ApiError(Exception):
+    pass
+
+
+class EightClient:
+    def __init__(self, email, password, **options):
+        assert email == password == 'fixture'
+
+    def maintain_archive(self):
+        pass
+
+    def discover(self):
+        return {'left': None}
+
+    def status(self):
+        return [{'side': 'left', 'current': 30, 'target': 50, 'power': True}]
+
+    def set_power(self, side, on):
+        assert side == 'left' and on
 """, encoding='ascii')
-        self.env['EIGHT_CUSTOM'] = 'fixture-ui'
-        self.run_ps(r"""
-            $shell = New-Object -ComObject WScript.Shell
-            $path = Join-Path $PWD.Path 'd8sleep.lnk'
-            $link = $shell.CreateShortcut($path)
-            $link.TargetPath = Join-Path $env:SystemRoot 'System32\wscript.exe'
-            $link.Arguments = '//B //Nologo "' + (Join-Path $PWD.Path 'capture-ui.vbs') + '" "Profile 7"'
-            $link.WorkingDirectory = Join-Path $PWD.Path 'scripts'
-            $link.Save()
-            function Get-ChildItem { [pscustomobject]@{ FullName = $path } }
-            & .\scripts\app-control.ps1 ui
-            if ($env:EIGHT_CUSTOM -ne 'fixture-ui') { throw 'Parent environment changed' }
-        """)
-        deadline = time.monotonic() + 10
-        while not capture.exists() and time.monotonic() < deadline:
-            time.sleep(0.05)
-        self.assertEqual(capture.read_text(encoding='utf-16').splitlines(), ['Profile 7', str(self.scripts), '0'])
+        (self.src / 'server.py').write_text("""
+import sys
+from . import app_server
+
+
+class FixtureDesktopServer(app_server.DesktopServer):
+    def idle_expired(self):
+        if (app_server.ROOT / 'expire-desktop').exists():
+            app_server.DESKTOP_GRACE_SECONDS = 1
+        return super().idle_expired()
+
+
+app_server.DesktopServer = FixtureDesktopServer
+app_server.main(managed_logs='--managed-logs' in sys.argv[1:], desktop='--desktop' in sys.argv[1:])
+""", encoding='ascii')
+        # Keep the production controller, child process, mutex and browser
+        # selection. Replace shell activation with a recording sink.
+        controller = self.scripts / 'app-control.ps1'
+        content = controller.read_text(encoding='utf-8')
+        content = content.replace(
+            "@([Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('DesktopDirectory'))",
+            "@((Join-Path $projectDir 'shortcuts'))",
+        )
+        prefix, dispatch, suffix = content.rpartition("\ntry {\n    if ($Action -ne 'stop')")
+        self.assertTrue(dispatch)
+        controller.write_text(prefix + """
+$script:StartRealChild = ${function:Start-BackgroundChild}
+function Start-BackgroundChild([string]$Path, [string]$Arguments, [string]$WorkingDirectory, [switch]$Managed) {
+    if ($Managed) { return & $script:StartRealChild $Path $Arguments $WorkingDirectory -Managed }
+    if (Test-Path -LiteralPath (Join-Path $projectDir 'fail-browser')) { throw 'Fixture browser launch failed' }
+    $entry = @($Path, $Arguments) | ConvertTo-Json -Compress
+    Add-Content -LiteralPath (Join-Path $projectDir 'browser.jsonl') -Value $entry -Encoding UTF8
+}
+""" + dispatch + suffix, encoding='utf-8')
+        self.desktop_state = self.logs.parent / 'd8sleep-desktop.json'
+        self.addCleanup(self.finish_desktop_fixture)
+
+    def setup_python_forwarder(self):
+        root = Path(self.env['LOCALAPPDATA']) / 'Python' / 'bin'
+        root.mkdir(parents=True)
+        self.env['FIXTURE_PYTHON'] = sys.executable
+        # The alias reports the real interpreter during probing and fails if the
+        # controller tries to use the alias as the PID of the server itself.
+        self.run_ps(r'''
+            $alias = Join-Path $env:LOCALAPPDATA 'Python\bin\python.exe'
+            Add-Type -OutputAssembly $alias -OutputType ConsoleApplication -TypeDefinition @'
+using System;
+using System.Text;
+public static class PythonForwarder {
+    public static int Main(string[] args) {
+        if (args[0] != "-c") return 17;
+        Console.WriteLine(Convert.ToBase64String(Encoding.UTF8.GetBytes(
+            Environment.GetEnvironmentVariable("FIXTURE_PYTHON"))));
+        return 0;
+    }
+}
+'@
+        ''')
+
+    def browser_targets(self):
+        capture = self.project / 'browser.jsonl'
+        return [json.loads(line) for line in capture.read_text(encoding='utf-8-sig').splitlines()]
+
+    def desktop_request(self, state, path, *, method='GET', headers=None, body=None):
+        connection = HTTPConnection('127.0.0.1', state['port'], timeout=3)
+        try:
+            connection.request(method, path, body, headers or {})
+            response = connection.getresponse()
+            return response.status, json.loads(response.read())
+        finally:
+            connection.close()
+
+    def finish_desktop_fixture(self):
+        if self.desktop_state.is_file():
+            self.assert_desktop_exits(json.loads(self.desktop_state.read_text(encoding='utf-8')))
+
+    def assert_desktop_exits(self, state):
+        marker = self.project / 'expire-desktop'
+        marker.touch()
+        deadline = time.monotonic() + 14
+        while self.desktop_state.exists() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertFalse(self.desktop_state.exists(), 'Desktop server left its runtime state behind')
+        self.wait_for_child_exit(state['pid'])
+        marker.unlink()
+
+    def test_double_click_and_simultaneous_launches_share_one_loopback_server(self):
+        self.require_script_host()
+        self.setup_desktop_fixture()
+        self.setup_python_forwarder()
+        with manifest_server() as port:
+            self.env['PORT'] = str(port)
+            result = self.run_hidden([str(self.wscript), '//B', '//Nologo', str(self.project / 'd8sleep.vbs')])
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                controller = pool.submit(self.run_ps, r'& .\scripts\app-control.ps1 ui')
+                cli = pool.submit(self.run_hidden, ['cmd.exe', '/d', '/c', 'pod.bat', 'ui'])
+                controller.result()
+                result = cli.result()
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            state = json.loads(self.desktop_state.read_text(encoding='utf-8'))
+            capture = self.project / 'browser.jsonl'
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline and (not capture.exists() or len(self.browser_targets()) < 3):
+                time.sleep(0.05)
+            url = f'http://127.0.0.1:{state["port"]}/'
+            self.assertEqual(self.browser_targets(), [[url, '']] * 3)
+            self.assertNotEqual(state['port'], port)
+            unrelated = HTTPConnection('127.0.0.1', port, timeout=3)
+            try:
+                unrelated.request('GET', '/manifest.webmanifest')
+                self.assertEqual(unrelated.getresponse().status, 200)
+            finally:
+                unrelated.close()
+
+            self.assertEqual(self.desktop_request(state, '/api/idle'), (200, {'managed': True, 'readonly': True}))
+            self.assertEqual(self.desktop_request(state, '/api/desktop-ready')[0], 403)
+            self.assertEqual(self.desktop_request(state, '/api/heartbeat', headers={'Host': f'localhost:{state["port"]}'})[0], 403)
+            self.assertEqual(self.desktop_request(state, '/api/heartbeat', headers={'Sec-Fetch-Site': 'cross-site'})[0], 403)
+            self.assertEqual(self.desktop_request(state, '/api/heartbeat', headers={'Sec-Fetch-Site': 'same-origin'})[0], 200)
+            headers = {'Origin': url.rstrip('/'), 'Content-Type': 'application/json'}
+            self.assertEqual(self.desktop_request(state, '/api/idle', method='PUT', headers=headers, body='{"minutes":5}')[0], 403)
+            self.assert_desktop_exits(state)
+
+            self.run_ps(r'& .\scripts\app-control.ps1 ui')
+            reopened = json.loads(self.desktop_state.read_text(encoding='utf-8'))
+            self.assertNotEqual(reopened['pid'], state['pid'])
+            self.assert_desktop_exits(reopened)
+
+    def app_arguments(self, host, port):
+        sha = hashlib.sha256
+        digest = sha(sha(f'http://{host}:{port}/'.encode()).digest()).hexdigest()[:32]
+        app_id = ''.join(chr(ord('a') + int(digit, 16)) for digit in digest)
+        root = Path(self.env['LOCALAPPDATA']) / 'Google' / 'Chrome'
+        app_data = root / 'User Data' / 'Profile 1' / 'Web Applications' / f'_crx_{app_id}'
+        app_data.mkdir(parents=True, exist_ok=True)
+        browser = root / 'Application' / 'chrome_proxy.exe'
+        browser.parent.mkdir(parents=True, exist_ok=True)
+        browser.touch()
+        return browser, f'--profile-directory="Profile 1" --app-id={app_id}'
+
+    def test_exact_origin_shortcut_is_used_and_legacy_localhost_falls_back(self):
+        self.setup_desktop_fixture()
+        with socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            port = listener.getsockname()[1]
+        self.env['PORT'] = str(port)
+        for host in ('127.0.0.1', 'localhost'):
+            browser, arguments = self.app_arguments(host, port)
+            self.run_ps(r'& .\scripts\app-control.ps1 launch'
+                        f' -BrowserPathBase64 {encoded(str(browser))} -BrowserArgumentsBase64 {encoded(arguments)}')
+        state = json.loads(self.desktop_state.read_text(encoding='utf-8'))
+        self.assertEqual(state['port'], port)
+        browser, arguments = self.app_arguments('127.0.0.1', port)
+        self.assertEqual(self.browser_targets(), [[str(browser), arguments], [f'http://127.0.0.1:{port}/', '']])
+        self.assert_desktop_exits(state)
+
+    def test_stale_shortcut_on_occupied_port_opens_only_the_selected_port(self):
+        self.setup_desktop_fixture()
+        with manifest_server() as port:
+            self.env['PORT'] = str(port)
+            browser, arguments = self.app_arguments('127.0.0.1', port)
+            self.run_ps(r'& .\scripts\app-control.ps1 launch'
+                        f' -BrowserPathBase64 {encoded(str(browser))} -BrowserArgumentsBase64 {encoded(arguments)}')
+            state = json.loads(self.desktop_state.read_text(encoding='utf-8'))
+            self.assertNotEqual(state['port'], port)
+            self.assertEqual(self.browser_targets(), [[f'http://127.0.0.1:{state["port"]}/', '']])
+            self.assert_desktop_exits(state)
+
+    def test_failed_browser_launch_stops_the_child_and_preserves_credentials(self):
+        self.setup_desktop_fixture()
+        (self.project / 'fail-browser').touch()
+        with manifest_server() as port:
+            result = self.run_ps(r'& .\scripts\app-control.ps1 ui', env={**self.env, 'PORT': str(port)}, success=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Fixture browser launch failed', ' '.join(result.stderr.split()))
+        self.assertFalse(self.desktop_state.exists())
+        self.assertTrue((self.project / 'config' / 'secrets' / '.env').is_file())
+
+    def test_cli_status_and_control_run_directly_without_starting_a_desktop_server(self):
+        self.setup_desktop_fixture()
+        for command, expected in (('status', 'left: on 3/5'), ('left on', 'left: on')):
+            result = self.run_hidden(['cmd.exe', '/d', '/c', 'pod.bat', *command.split()])
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn(expected, result.stdout)
+        self.assertFalse(self.desktop_state.exists())
+        self.assertFalse(self.pid_file.exists())
+        self.assertFalse(self.logs.exists())
+
 
     def test_pid_migration_moves_old_only_and_keeps_conflicts(self):
         old_pid = self.project / '.d8sleep.pid'

@@ -1,5 +1,7 @@
+import errno
 import ipaddress
 import json
+import os
 import re
 import socket
 import sys
@@ -24,6 +26,9 @@ idle_lock = Lock()
 PREFS_PATH = ROOT / 'config' / 'prefs.json'
 IDLE_PATH = ROOT / 'config' / 'idle.json'
 SESSIONS_PATH = ROOT / 'data' / 'sessions'
+DESKTOP_STATE_PATH = ROOT / 'data' / 'd8sleep-desktop.json'
+# Pages send a heartbeat every 30 seconds. Allow for reloads and browser timer throttling.
+DESKTOP_GRACE_SECONDS = 90
 STATIC_ROUTES = {
     '/': ('index.html', 'text/html; charset=utf-8'),
     '/app.js': ('app.js', 'text/javascript; charset=utf-8'),
@@ -100,11 +105,14 @@ class IdleServer(ThreadingHTTPServer):
                 self.maintenance(now)
             if self.idle_stop.wait(1):
                 return
-            minutes = load_idle()['minutes']
-            with self.activity_lock:
-                if minutes and not self.active_requests and time.monotonic() - self.last_activity >= minutes * 60:
-                    self.shutdown()
-                    return
+            if self.idle_expired():
+                self.shutdown()
+                return
+
+    def idle_expired(self):
+        minutes = load_idle()['minutes']
+        with self.activity_lock:
+            return bool(minutes and not self.active_requests and time.monotonic() - self.last_activity >= minutes * 60)
 
     def serve_until_idle(self):
         from threading import Event
@@ -117,6 +125,61 @@ class IdleServer(ThreadingHTTPServer):
             self.idle_stop.set()
             watcher.join()
             self.server_close()
+
+
+class DesktopServer(IdleServer):
+    allow_reuse_address = False
+
+    def __init__(self, port, *, maintenance=None):
+        super().__init__(('127.0.0.1', port), Handler, maintenance=maintenance)
+        self.last_heartbeat = time.monotonic()
+        self.closing = False
+
+    def server_bind(self):
+        if hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+    def heartbeat(self):
+        with self.activity_lock:
+            if self.closing:
+                return False
+            self.last_heartbeat = time.monotonic()
+            return True
+
+    def idle_expired(self):
+        with self.activity_lock:
+            if self.active_requests or time.monotonic() - self.last_heartbeat < DESKTOP_GRACE_SECONDS:
+                return False
+            self.closing = True
+            return True
+
+
+def serve_desktop(port, maintenance):
+    try:
+        server = DesktopServer(port, maintenance=maintenance)
+    except OSError as exc:
+        if exc.errno != errno.EADDRINUSE and getattr(exc, 'winerror', None) not in (10013, 10048):
+            raise
+        server = DesktopServer(0, maintenance=maintenance)
+    identity = {'pid': os.getpid(), 'port': server.server_port}
+    published = False
+    try:
+        # This rendezvous file is scoped to the checkout. The controller still
+        # checks the child process and Windows listener ownership before using it.
+        save_settings(DESKTOP_STATE_PATH, identity)
+        published = True
+        print(f'd8sleep: http://127.0.0.1:{server.server_port}')
+        server.serve_until_idle()
+    finally:
+        server.server_close()
+        if published:
+            try:
+                if json.loads(read_storage(DESKTOP_STATE_PATH)) == identity:
+                    DESKTOP_STATE_PATH.unlink()
+            except (OSError, ValueError):
+                pass  # The controller can discard stale state on the next launch.
+
 
 def loopback(address):
     try:
@@ -262,16 +325,38 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError as exc:
             return 400, {'error': str(exc)}
 
+    def allowed_host_origin(self):
+        hosts = self.headers.get_all('Host', [])
+        origins = self.headers.get_all('Origin', [])
+        if isinstance(self.server, DesktopServer):
+            port = self.server.server_port
+            authority = '127.0.0.1' if port == 80 else f'127.0.0.1:{port}'
+            valid_hosts = (authority, '127.0.0.1:80') if port == 80 else (authority,)
+            return len(hosts) == 1 and hosts[0] in valid_hosts and (not origins or origins == [f'http://{authority}'])
+        return valid_host(self.headers.get('Host', ''))
+
     def do_GET(self):
-        if not valid_host(self.headers.get('Host', '')):
+        if not self.allowed_host_origin():
             return self.send(403, {'error': 'Use localhost or the computer’s LAN IP address.'})
         if self.path in STATIC_ROUTES:
             filename, mime = STATIC_ROUTES[self.path]
             return self.send(200, (ROOT / 'static' / filename).read_bytes(), mime)
         parsed = urlsplit(self.path)
+        desktop = isinstance(self.server, DesktopServer)
+        if parsed.path == '/api/desktop-ready' and desktop:
+            if self.headers.get_all('X-D8Sleep-Launcher') != ['1']:
+                return self.send(403, {'error': 'Launcher readiness request is required.'})
+            if not self.server.heartbeat():
+                return self.send(503, {'error': 'd8sleep is stopping.'})
+            return self.send(200, {'pid': os.getpid(), 'port': self.server.server_port})
         if parsed.path == '/api/heartbeat':
+            if desktop and (self.headers.get('Sec-Fetch-Site', 'same-origin') != 'same-origin'
+                            or not self.server.heartbeat()):
+                return self.send(403, {'error': 'Heartbeat is not allowed.'})
             return self.send(200, {'ok': True})
         if parsed.path == '/api/idle':
+            if desktop:
+                return self.send(200, {'managed': True, 'readonly': True})
             return self.send(200, {'minutes': load_idle()['minutes'], 'readonly': not local_client(self.client_address[0])})
         if parsed.path == '/api/status':
             return self.with_client(lambda current: self.status_response(
@@ -287,9 +372,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def require_local_json(self):
         host = self.headers.get('Host', '')
-        origin = urlsplit(self.headers.get('Origin', ''))
+        origin = self.headers.get('Origin', '')
         mime = self.headers.get('Content-Type', '').split(';')[0]
-        if not valid_host(host) or origin.scheme != 'http' or origin.netloc != host or mime != 'application/json':
+        if isinstance(self.server, DesktopServer):
+            allowed = bool(origin) and self.allowed_host_origin()
+        else:
+            origin_url = urlsplit(origin)
+            allowed = valid_host(host) and origin_url.scheme == 'http' and origin_url.netloc == host
+        if not allowed or mime != 'application/json':
             self.send(403, {'error': 'Request origin is not allowed.'})
             return False
         if not local_client(self.client_address[0]):
@@ -312,6 +402,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             data = self.read_json()
             if path == '/api/idle':
+                if isinstance(self.server, DesktopServer):
+                    return self.send(403, {'error': 'Idle timeout is managed by the desktop launcher.'})
                 idle = clean_idle(data)
                 save_idle(idle)
                 return self.send(200, idle)
@@ -346,7 +438,7 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError as exc:
             return self.send(400, {'error': str(exc)})
 
-def main(*, managed_logs=False):
+def main(*, managed_logs=False, desktop=False):
     global client
     notices = migrate_server_layout()
     log_dir = log_directory()
@@ -362,7 +454,8 @@ def main(*, managed_logs=False):
     except ValueError as exc:
         print(exc, file=sys.stderr)
         raise SystemExit(1) from None
-    notices.extend(migrate_dotenv())
+    if not desktop:
+        notices.extend(migrate_dotenv())
     notices.extend(migrate_setting('prefs.json', clean_prefs))
     notices.extend(migrate_setting('idle.json', clean_idle))
     for notice in notices:
@@ -391,8 +484,11 @@ def main(*, managed_logs=False):
             else:
                 client.maintain_archive()
 
-    print(f'd8sleep: http://localhost:{port} (also available on your home network)')
-    IdleServer(('0.0.0.0', port), Handler, maintenance=maintain).serve_until_idle()
+    if desktop:
+        serve_desktop(port, maintain)
+    else:
+        print(f'd8sleep: http://localhost:{port} (also available on your home network)')
+        IdleServer(('0.0.0.0', port), Handler, maintenance=maintain).serve_until_idle()
 
 if __name__ == '__main__':
-    main(managed_logs='--managed-logs' in sys.argv[1:])
+    main(managed_logs='--managed-logs' in sys.argv[1:], desktop='--desktop' in sys.argv[1:])

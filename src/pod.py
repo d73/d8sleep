@@ -25,7 +25,7 @@ def parse(argv):
         epilog='Without a side, off and status apply to every discovered side. '
                'Specify a side to target only that side. '
                'Omit the side for on or LEVEL when exactly one side is available. '
-               'Use ui alone or anywhere in a Pod command to open the installed d8sleep app on Windows.')
+               'Use ui alone or anywhere in a Pod command to open the d8sleep dashboard on Windows.')
     parser.add_argument('words', nargs='*', help=argparse.SUPPRESS)
     words = parser.parse_args(argv).words
     if words.count('ui') > 1:
@@ -55,7 +55,7 @@ def format_level(value):
 
 def open_ui():
     if sys.platform != 'win32':
-        print('pod ui requires an installed d8sleep app on Windows.', file=sys.stderr)
+        print('pod ui is available on Windows.', file=sys.stderr)
         return 1
     try:
         return subprocess.run([
