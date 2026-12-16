@@ -2,6 +2,10 @@
 
 A Flutter app for controlling the two sides of an Eight Sleep Pod. Windows is the first target, followed by Android, iPhone and iPad.
 
+## Updating a portable Windows installation
+
+Close d8sleep and copy the new release over your portable folder. Merge folders and replace matching files. Avoid deleting or mirroring the destination. Releases exclude `config.jsonc` and ship an empty `data/` folder so your preferences, saved login and session history survive the update. On a fresh installation, d8sleep uses built-in defaults until you save a setting.
+
 ## Connect a Pod
 
 At startup, d8sleep shows a loading screen while it checks for a saved login. A successful restore opens Controls directly. Otherwise, sign in to the unofficial Eight Sleep API. If your account has several Pods, choose one and check its model and assigned side before applying changes. **Stay logged in** is checked by default. Clear it before signing in for an in-memory session. When enabled, d8sleep saves only the refresh token and selected Pod in `data/session.enc`. The access token stays in memory. The app never saves your password. Manual or idle sign-out clears the saved login. An expired or inaccessible session returns you to sign-in.
@@ -38,4 +42,4 @@ From a development checkout with an existing ignored `config/secrets/.env` conta
 
 Keep each release in its own numbered folder under `releases/`. Each folder contains one final ZIP and its extracted contents, with `d8sleep.exe` directly beside the ZIP. The folders are ignored by Git. The first three folders preserve the demo, classic and live builds. The tabbed app starts with `004-tabs`.
 
-After building, run `pwsh -File tool/package-windows.ps1 -Release 008-name` with a new number and descriptive name. The script stages the executable, Flutter assets, DLLs, default configuration and an empty `data/` directory. It verifies the extracted files against the staging folder. For an alternate build path pass `-BuildDirectory build/windows/portable/runner/Release`. It refuses to replace an existing release.
+After building, run `pwsh -File tool/package-windows.ps1 -Release 009-name` with a new number and descriptive name. The script stages the executable, Flutter assets, DLLs and an empty `data/` directory. It rejects `config.jsonc` anywhere in the package and verifies the extracted files against the staging folder. For an alternate build path pass `-BuildDirectory build/windows/portable/runner/Release`. It refuses to replace an existing release.

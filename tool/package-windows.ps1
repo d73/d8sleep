@@ -29,12 +29,13 @@ Copy-Item -LiteralPath "$source/runtime/flutter_assets" -Destination "$stage/run
 foreach ($dll in 'vcruntime140.dll','vcruntime140_1.dll','msvcp140.dll') {
     Copy-Item -LiteralPath (Join-Path $Redist $dll) -Destination "$stage/runtime"
 }
-Copy-Item -LiteralPath "$root/tool/config.default.jsonc" -Destination "$stage/config.jsonc"
+# Users merge the entire release into an existing portable installation.
+# The app supplies defaults in memory until the user saves preferences.
 $files = Get-ChildItem -LiteralPath $stage -Recurse -File -Force
 foreach ($file in $files) {
     $relative = [IO.Path]::GetRelativePath($stage, $file.FullName).Replace('\','/')
-    if ($relative -match '(^|/)(\.env|secrets|sessions|credentials|session\.enc)(/|$)' -or $relative -like 'data/*') {
-        throw 'Private files cannot be packaged.'
+    if ($relative -match '(^|/)(config\.jsonc|\.env|secrets|sessions|credentials|session\.enc)(/|$)' -or $relative -like 'data/*') {
+        throw 'User settings and private data cannot be packaged.'
     }
 }
 New-Item -ItemType Directory -Path $destination | Out-Null
