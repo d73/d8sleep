@@ -2,7 +2,8 @@
 param(
     [Parameter(Mandatory)][ValidatePattern('^[0-9]{3,}-[a-zA-Z0-9-]+$')][string]$Release,
     [string]$BuildDirectory = 'build/windows/x64/runner/Release',
-    [string]$Redist
+    [string]$Redist,
+    [switch]$IncludeZip
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -39,13 +40,17 @@ foreach ($file in $files) {
     }
 }
 New-Item -ItemType Directory -Path $destination | Out-Null
-$zip = Join-Path $destination "d8sleep-windows-x64-$Release.zip"
-[IO.Compression.ZipFile]::CreateFromDirectory($stage, $zip)
-[IO.Compression.ZipFile]::ExtractToDirectory($zip, $destination)
+if ($IncludeZip) {
+    $zip = Join-Path $destination "d8sleep-windows-x64-$Release.zip"
+    [IO.Compression.ZipFile]::CreateFromDirectory($stage, $zip)
+    [IO.Compression.ZipFile]::ExtractToDirectory($zip, $destination)
+} else {
+    Get-ChildItem -LiteralPath $stage -Force | Copy-Item -Destination $destination -Recurse -Force
+}
 foreach ($file in $files) {
     $copy = Join-Path $destination ([IO.Path]::GetRelativePath($stage,$file.FullName))
     if ((Get-FileHash -LiteralPath $file.FullName).Hash -ne (Get-FileHash -LiteralPath $copy).Hash) {
-        throw 'Extracted file failed verification.'
+        throw 'Release file failed verification.'
     }
 }
-Write-Output $zip
+if ($IncludeZip) { Write-Output $zip } else { Write-Output $destination }

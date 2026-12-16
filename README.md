@@ -42,6 +42,6 @@ From a development checkout with an existing ignored `config/secrets/.env` conta
 
 ## Local Windows releases
 
-Keep each release in its own numbered folder under `releases/`. Each folder contains one final ZIP and its extracted contents, with `d8sleep.exe` directly beside the ZIP. The folders are ignored by Git. The first three folders preserve the demo, classic and live builds. The tabbed app starts with `004-tabs`.
+Keep each release in its own numbered folder under `releases/`. By default, each new folder contains only `d8sleep.exe`, `runtime/` and an empty `data/` directory. Add `-IncludeZip` only when a ZIP is explicitly requested. Git ignores release folders.
 
-After building, run `pwsh -File tool/package-windows.ps1 -Release 010-name` with a new number and descriptive name. The script stages the executable, Flutter assets, DLLs and an empty `data/` directory. It rejects `config.jsonc` anywhere in the package and verifies the extracted files against the staging folder. For an alternate build path pass `-BuildDirectory build/windows/portable/runner/Release`. It refuses to replace an existing release.
+After building, run `pwsh -File tool/package-windows.ps1 -Release 010-name` with a new number and descriptive name. The script stages the executable, Flutter assets, DLLs and an empty `data/` directory. It rejects `config.jsonc` anywhere in the package and verifies the release files against the staging folder. For an alternate build path pass `-BuildDirectory build/windows/portable/runner/Release`. It refuses to replace an existing release.
