@@ -476,55 +476,81 @@ class _DashboardState extends State<Dashboard> {
                             },
                           ),
                           const SizedBox(height: 10),
-                          Flexible(
+                          Expanded(
                             child: ConstrainedBox(
                               constraints: BoxConstraints(
                                 minWidth: double.infinity,
                               ),
                               child: box(
-                                SingleChildScrollView(
-                                  key: ValueKey(
-                                    'panel-${historyTab ? 2 : tab}',
-                                  ),
-                                  primary: false,
-                                  child: Padding(
-                                    padding: const EdgeInsets.fromLTRB(
-                                      20,
-                                      18,
-                                      20,
-                                      12,
-                                    ),
-                                    child: Column(
-                                      children: [
-                                        if (tab == 0) header(),
-                                        if (tab == 0)
-                                          const SizedBox(height: 16),
-                                        if ((tab == 0 || historyTab) &&
-                                            names.length > 1)
-                                          sideSelector(),
-                                        if (historyTab)
-                                          const SizedBox(height: 4),
-                                        switch (tab) {
-                                          0 => controls(),
-                                          1 => statusTab(),
-                                          2 || 3 => SessionsTab(
-                                            key: ValueKey(reading.historyKey),
-                                            session: s,
-                                            charts: tab == 2,
-                                            onActivity: activity,
-                                            prefs: chartPrefs,
-                                            savePrefs: () => saveSettings(),
-                                            fahrenheit: unit != "°C",
-                                            reading: reading,
+                                LayoutBuilder(
+                                  builder: (context, bounds) =>
+                                      SingleChildScrollView(
+                                        key: ValueKey(
+                                          'panel-${historyTab ? 2 : tab}',
+                                        ),
+                                        primary: false,
+                                        child: ConstrainedBox(
+                                          constraints: BoxConstraints(
+                                            minHeight: bounds.maxHeight,
                                           ),
-                                          _ => preferences(),
-                                        },
-                                        const SizedBox(height: 12),
-                                        const Divider(height: 1),
-                                        account(),
-                                      ],
-                                    ),
-                                  ),
+                                          child: Padding(
+                                            padding: const EdgeInsets.fromLTRB(
+                                              20,
+                                              18,
+                                              20,
+                                              12,
+                                            ),
+                                            child: Column(
+                                              mainAxisAlignment:
+                                                  MainAxisAlignment
+                                                      .spaceBetween,
+                                              children: [
+                                                Column(
+                                                  children: [
+                                                    if (tab == 0) header(),
+                                                    if (tab == 0)
+                                                      const SizedBox(
+                                                        height: 16,
+                                                      ),
+                                                    if ((tab == 0 ||
+                                                            historyTab) &&
+                                                        names.length > 1)
+                                                      sideSelector(),
+                                                    if (historyTab)
+                                                      const SizedBox(height: 4),
+                                                    switch (tab) {
+                                                      0 => controls(),
+                                                      1 => statusTab(),
+                                                      2 || 3 => SessionsTab(
+                                                        key: ValueKey(
+                                                          reading.historyKey,
+                                                        ),
+                                                        session: s,
+                                                        charts: tab == 2,
+                                                        onActivity: activity,
+                                                        prefs: chartPrefs,
+                                                        savePrefs: () =>
+                                                            saveSettings(),
+                                                        fahrenheit:
+                                                            unit != "°C",
+                                                        reading: reading,
+                                                      ),
+                                                      _ => preferences(),
+                                                    },
+                                                    const SizedBox(height: 10),
+                                                  ],
+                                                ),
+                                                Column(
+                                                  children: [
+                                                    const Divider(height: 1),
+                                                    account(),
+                                                  ],
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                      ),
                                 ),
                               ),
                             ),
@@ -924,8 +950,8 @@ class _DashboardState extends State<Dashboard> {
           .toList();
       if (rows.isEmpty) return const SizedBox.shrink();
       return Container(
-        margin: const EdgeInsets.only(top: 12),
-        padding: const EdgeInsets.all(16),
+        margin: const EdgeInsets.only(top: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         decoration: BoxDecoration(
           color: colors.surfaceContainer,
           borderRadius: BorderRadius.circular(16),
@@ -947,7 +973,7 @@ class _DashboardState extends State<Dashboard> {
                     : 1;
                 return Wrap(
                   spacing: 14,
-                  runSpacing: 12,
+                  runSpacing: 8,
                   children: [
                     for (final row in rows)
                       SizedBox(

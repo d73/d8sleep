@@ -25,7 +25,8 @@ extern "C" __declspec(dllexport) int RunD8Sleep() {
 
   FlutterWindow window(project);
   Win32Window::Point origin(10, 10);
-  Win32Window::Size size(980, 680);
+  // 640-wide panel with 16 logical pixels on each side.
+  Win32Window::Size size(672, 620);
   if (!window.Create(L"d8sleep", origin, size)) {
     return EXIT_FAILURE;
   }

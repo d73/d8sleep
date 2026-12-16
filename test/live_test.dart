@@ -80,6 +80,13 @@ class FakePod {
           'deviceName': deviceName,
           'firmwareVersion': 'test-1.0',
           'priming': false,
+          'bedSize': 'Queen',
+          'isTemperatureAvailable': true,
+          'needsPriming': false,
+          'lastPrime': '2026-12-10T02:12:00Z',
+          'lastHeard': '2026-12-12T02:12:00Z',
+          'firmwareUpdating': false,
+          'timezone': 'America/Los_Angeles',
           'online': true,
           'hasWater': true,
         },
@@ -104,6 +111,10 @@ class FakePod {
               ],
             ],
             'timeseries': {
+              for (final key in ['tempRoomC', 'hrv', 'respiratoryRate'])
+                key: [
+                  ['2026-12-12T02:12:00Z', 24],
+                ],
               'tempBedC': [
                 ['2026-12-12T02:12:00Z', 25],
                 ['2026-12-12T02:22:00Z', 27],
@@ -202,12 +213,17 @@ void main() {
       await tester.pumpWidget(
         SleepApp(clientFactory: () => fake.client, loginStore: store),
       );
+      expect(find.text('Version 0.11'), findsOneWidget);
       await tester.pumpAndSettle();
       Future<void> tap(String text) async {
         await tester.tap(find.text(text));
         await tester.pumpAndSettle();
       }
 
+      final panelSize = tester.getSize(
+        find.byType(SingleChildScrollView).first,
+      );
+      final signOutPosition = tester.getCenter(find.text('Sign out'));
       for (final title in [
         'Bedroom Controls',
         'Status',
@@ -215,6 +231,12 @@ void main() {
         'Charts',
         'Summary',
       ]) {
+        await tap(title);
+        expect(
+          tester.getSize(find.byType(SingleChildScrollView).first),
+          panelSize,
+        );
+        expect(tester.getCenter(find.text('Sign out')), signOutPosition);
         expect(
           tester.getSize(find.widgetWithText(TextButton, title)).width,
           closeTo(124.8, 0.01),
@@ -226,7 +248,7 @@ void main() {
       final bed = find.widgetWithText(FilterChip, 'Bed Temp');
       await tester.tap(bed);
       await tester.pumpAndSettle();
-      expect(find.textContaining('own scale'), findsNothing);
+      expect(tester.widget<FilterChip>(bed).selected, isFalse);
       await tester.tap(bed);
       await tester.pumpAndSettle();
       expect(find.textContaining('own scale'), findsOneWidget);

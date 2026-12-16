@@ -172,6 +172,11 @@ class _SignInPageState extends State<SignInPage> {
                   'd8sleep',
                   style: Theme.of(context).textTheme.headlineSmall,
                 ),
+                const SizedBox(height: 4),
+                Text(
+                  'Version 0.11',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
                 const SizedBox(height: 20),
                 const SizedBox(width: 160, child: LinearProgressIndicator()),
                 const SizedBox(height: 12),

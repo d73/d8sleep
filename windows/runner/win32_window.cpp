@@ -1,5 +1,6 @@
 #include "win32_window.h"
 
+#include <algorithm>
 #include <dwmapi.h>
 #include <flutter_windows.h>
 
@@ -134,10 +135,28 @@ bool Win32Window::Create(const std::wstring& title,
   UINT dpi = FlutterDesktopGetDpiForMonitor(monitor);
   double scale_factor = dpi / 96.0;
 
+  // Add the DPI-specific title bar and resize frame outside the Flutter view.
+  RECT frame{0, 0, Scale(size.width, scale_factor), Scale(size.height, scale_factor)};
+  if (!AdjustWindowRectExForDpi(&frame, WS_OVERLAPPEDWINDOW, FALSE, 0, dpi)) {
+    return false;
+  }
+  LONG x = Scale(origin.x, scale_factor);
+  LONG y = Scale(origin.y, scale_factor);
+  LONG width = frame.right - frame.left;
+  LONG height = frame.bottom - frame.top;
+  MONITORINFO info{};
+  info.cbSize = sizeof(info);
+  if (GetMonitorInfo(monitor, &info)) {
+    const RECT& area = info.rcWork;
+    width = (std::min)(width, area.right - area.left);
+    height = (std::min)(height, area.bottom - area.top);
+    x = (std::clamp)(x, area.left, area.right - width);
+    y = (std::clamp)(y, area.top, area.bottom - height);
+  }
+
   HWND window = CreateWindow(
       window_class, title.c_str(), WS_OVERLAPPEDWINDOW,
-      Scale(origin.x, scale_factor), Scale(origin.y, scale_factor),
-      Scale(size.width, scale_factor), Scale(size.height, scale_factor),
+      x, y, width, height,
       nullptr, nullptr, GetModuleHandle(nullptr), this);
 
   if (!window) {
