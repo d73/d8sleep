@@ -1,6 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
-import 'package:d8sleep/history.dart';
+import 'package:d8sleep/models/night.dart';
 import 'package:d8sleep/storage.dart';
 import 'package:d8sleep/login_store.dart';
 import 'package:flutter/services.dart';

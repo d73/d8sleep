@@ -1,7 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
-import 'eight_api.dart';
-import 'history.dart';
+import 'models/night.dart';
+import 'models/pod.dart';
 import 'session_charts.dart';
 import 'pod_session.dart';
 

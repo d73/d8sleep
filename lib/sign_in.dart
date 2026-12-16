@@ -1,4 +1,5 @@
 import 'login_store.dart';
+import 'history_store.dart';
 import 'storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
@@ -94,7 +95,7 @@ class _SignInPageState extends State<SignInPage> {
       if (!mounted) return;
       transferred = true;
       widget.onConnected(
-        PodSession(api, index + 1, pod, storage: widget.storage),
+        PodSession(api, index + 1, pod, archive: HistoryStore(widget.storage)),
       );
     } catch (e) {
       error = e is PodError
@@ -187,7 +188,7 @@ class _SignInPageState extends State<SignInPage> {
       if (!mounted) return;
       transferred = true;
       widget.onConnected(
-        PodSession(api, index + 1, pod, storage: widget.storage),
+        PodSession(api, index + 1, pod, archive: HistoryStore(widget.storage)),
       );
     } on PodError catch (e) {
       error = e.message;

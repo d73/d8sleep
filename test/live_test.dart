@@ -1,7 +1,7 @@
 import 'package:d8sleep/app_settings.dart';
 import 'package:d8sleep/login_store.dart';
 import 'package:d8sleep/session_charts.dart';
-import 'package:d8sleep/history.dart';
+import 'package:d8sleep/models/night.dart';
 import 'dart:convert';
 
 import 'package:d8sleep/eight_api.dart';

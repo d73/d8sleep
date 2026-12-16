@@ -3,7 +3,7 @@ import 'app_settings.dart';
 import 'sessions.dart';
 import 'dart:async';
 import 'package:http/http.dart' as http;
-import 'eight_api.dart';
+import 'models/pod.dart';
 import 'pod_session.dart';
 import 'sign_in.dart';
 import 'controls_tab.dart';
