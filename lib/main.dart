@@ -1,3 +1,4 @@
+import 'login_store.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'history.dart';
@@ -12,7 +13,11 @@ import 'package:material_ui/material_ui.dart';
 import 'level_control.dart';
 import 'side_settings.dart';
 
-void main() => runApp(const SleepApp());
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await initializeFolder();
+  runApp(const SleepApp());
+}
 
 const accents = {
   'Blue': Color(0xff3974b8),
@@ -23,7 +28,8 @@ const accents = {
 };
 
 class SleepApp extends StatefulWidget {
-  const SleepApp({super.key, this.clientFactory});
+  const SleepApp({super.key, this.clientFactory, this.loginStore});
+  final LoginStore? loginStore;
   final http.Client Function()? clientFactory;
   @override
   State<SleepApp> createState() => _SleepAppState();
@@ -61,6 +67,7 @@ class _SleepAppState extends State<SleepApp> {
         dividerColor: scheme.outline,
       ),
       home: Dashboard(
+        loginStore: widget.loginStore,
         clientFactory: widget.clientFactory,
         onAccent: (c) => setState(() => accent = c),
         onDay: (v) => setState(() => day = v),
@@ -70,8 +77,10 @@ class _SleepAppState extends State<SleepApp> {
 }
 
 class Dashboard extends StatefulWidget {
+  final LoginStore? loginStore;
   final http.Client Function()? clientFactory;
   const Dashboard({
+    this.loginStore,
     super.key,
     this.clientFactory,
     required this.onAccent,
@@ -89,17 +98,30 @@ class _DashboardState extends State<Dashboard> {
   int idle = 0;
   String unit = 'Off';
   Timer? idleTimer;
+  late final store = widget.loginStore ?? LoginStore(appFolder);
+  bool stay = true;
+  bool restore = true;
+  bool signingOut = false;
   File? get settingsFile =>
-      localFolder == null ? null : File('${localFolder!.path}/settings.json');
-
+      appFolder == null ? null : File('${appFolder!.path}/config.jsonc');
   @override
   void initState() {
     super.initState();
     final file = settingsFile;
-    if (file == null || !file.existsSync()) return;
+    if (file == null) return;
+    final source = file.existsSync()
+        ? file
+        : File('${localFolder?.path}/settings.json');
+    if (!source.existsSync()) {
+      return;
+    }
     try {
-      final prefs = jsonDecode(file.readAsStringSync());
+      final prefs = decodeConfig(source.readAsStringSync());
       if (prefs is! Map) return;
+      stay = prefs['stayLoggedIn'] != false;
+      if (!identical(source, file)) {
+        file.writeAsStringSync(jsonEncode(prefs));
+      }
       if (['Off', '°C', '°F'].contains(prefs['unit'])) unit = prefs['unit'];
       final minutes = prefs['idle'];
       if (minutes is int && minutes >= 5 && minutes <= 1440) idle = minutes;
@@ -122,7 +144,8 @@ class _DashboardState extends State<Dashboard> {
     try {
       file.parent.createSync(recursive: true);
       file.writeAsStringSync(
-        jsonEncode({
+        const JsonEncoder.withIndent('  ').convert({
+          'stayLoggedIn': stay,
           'color': accents.keys.firstWhere(
             (key) => accents[key] == (accent ?? colors.primary),
             orElse: () => 'Blue',
@@ -145,7 +168,7 @@ class _DashboardState extends State<Dashboard> {
     idleTimer = Timer(Duration(minutes: idle), () {
       if (!mounted || session == null) return;
       if (confirming) Navigator.of(context).pop(false);
-      setState(disconnect);
+      signOut();
     });
   }
 
@@ -196,6 +219,32 @@ class _DashboardState extends State<Dashboard> {
         result.refresh();
       }
     });
+  }
+
+  Future<void> signOut() async {
+    if (signingOut) return;
+    setState(() {
+      signingOut = true;
+      restore = false;
+      disconnect();
+    });
+    try {
+      await store.clear();
+    } catch (_) {
+      stay = false;
+      if (mounted) {
+        saveSettings();
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Could not remove saved session. Automatic sign-in disabled.',
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => signingOut = false);
+    }
   }
 
   void disconnect() {
@@ -288,7 +337,7 @@ class _DashboardState extends State<Dashboard> {
                 icon: const Icon(Icons.refresh),
               ),
               TextButton(
-                onPressed: s.busy ? null : () => setState(disconnect),
+                onPressed: s.busy ? null : signOut,
                 child: Text(
                   'Sign out',
                   style: TextStyle(color: colors.onSurface),
@@ -306,7 +355,17 @@ class _DashboardState extends State<Dashboard> {
   Widget build(BuildContext context) {
     final s = session;
     if (s == null) {
+      if (signingOut) {
+        return const Scaffold(body: Center(child: CircularProgressIndicator()));
+      }
       return SignInPage(
+        store: store,
+        restore: restore,
+        stay: stay,
+        onStay: (value) {
+          setState(() => stay = value);
+          saveSettings();
+        },
         clientFactory: widget.clientFactory,
         onConnected: connected,
       );

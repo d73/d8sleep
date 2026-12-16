@@ -1,3 +1,4 @@
+import 'login_store.dart';
 import 'history.dart';
 import 'dart:io';
 import 'dart:async';
@@ -32,13 +33,22 @@ class Reading {
   final String? mode;
   final num? target, current;
   String get historyKey => archiveKey(_user, name);
-  Future<List<Night>> archive() {
-    final folder = localFolder;
-    return archivedNights(
-      folder == null ? null : Directory('${folder.path}/sessions'),
-      name.toLowerCase(),
-      Uri.decodeComponent(_user),
+  Future<List<Night>> archive() async {
+    final legacy = localFolder;
+    final current = appFolder;
+    final user = Uri.decodeComponent(_user);
+    final side = name.toLowerCase();
+    final old = await archivedNights(
+      legacy == null ? null : Directory('${legacy.path}/sessions'),
+      side,
+      user,
     );
+    final local = await archivedNights(
+      current == null ? null : Directory('${current.path}/data'),
+      side,
+      user,
+    );
+    return combineNights(old, local);
   }
 
   bool? get power => mode == null ? null : mode != 'off';
@@ -69,6 +79,48 @@ class EightApi {
   EightApi(this._http);
   final http.Client _http;
   String? _token;
+  String? _refresh;
+  String? get refreshToken => _refresh;
+  DateTime? _expires;
+  Future<void>? _renewing;
+  Future<void> Function(String)? onRotation;
+  bool _closed = false;
+
+  void _accept(Json auth, {bool renewing = false}) {
+    final token = auth['access_token'];
+    if (token is! String || token.trim().isEmpty || _closed) throw _invalid;
+    _token = token;
+    final refresh = auth['refresh_token'];
+    if (refresh is String && refresh.isNotEmpty) {
+      _refresh = refresh;
+    } else if (!renewing) {
+      _refresh = null;
+    }
+    final seconds = int.tryParse(auth['expires_in'].toString());
+    _expires = seconds == null
+        ? null
+        : DateTime.now().add(Duration(seconds: seconds - 60));
+  }
+
+  Future<void> _renew() async {
+    final auth = await _request('POST', 'https://auth-api.8slp.net/v1/tokens', {
+      'client_id': _publicId,
+      'client_secret': _publicSecret,
+      'grant_type': 'refresh_token',
+      'refresh_token': _refresh,
+    });
+    _accept(auth, renewing: true);
+    await onRotation?.call(_refresh!);
+  }
+
+  Future<int> resume(String refresh) async {
+    _refresh = refresh;
+    await _renew();
+    return _discover();
+  }
+
+  int deviceIndex(String device) => _devices.indexOf(device);
+  String deviceAt(int index) => _devices[index];
   static const _client = 'https://client-api.8slp.net/v1';
   static const _app = 'https://app-api.8slp.net/v1';
 
@@ -77,6 +129,9 @@ class EightApi {
       ..followRedirects = false;
     request.headers['Accept'] = 'application/json';
     if (method != 'POST') {
+      if (_refresh != null && _expires?.isBefore(DateTime.now()) == true) {
+        await (_renewing ??= _renew().whenComplete(() => _renewing = null));
+      }
       if (_token == null) throw const PodError('Sign in again.');
       request.headers['Authorization'] = 'Bearer $_token';
     }
@@ -125,9 +180,11 @@ class EightApi {
       'username': email.trim(),
       'password': password,
     });
-    final token = auth['access_token'];
-    if (token is! String || token.trim().isEmpty) throw _invalid;
-    _token = token;
+    _accept(auth);
+    return _discover();
+  }
+
+  Future<int> _discover() async {
     final user = (await _request('GET', '$_client/users/me'))['user'];
     final devices = user is Json ? user['devices'] : null;
     if (devices is! List) throw _invalid;
@@ -293,6 +350,9 @@ class EightApi {
   }
 
   void close() {
+    _closed = true;
+    _refresh = null;
+    onRotation = null;
     _token = null;
     _devices = [];
     _http.close();

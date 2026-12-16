@@ -6,14 +6,17 @@ project(runner LANGUAGES CXX)
 # work.
 #
 # Any new source files that you add to the application should be added here.
-add_executable(${BINARY_NAME} WIN32
+add_executable(${BINARY_NAME} WIN32 "launcher.cpp" "Runner.rc" "runner.exe.manifest")
+target_compile_options(${BINARY_NAME} PRIVATE /MT)
+add_library(d8sleep_core SHARED
+  "session_crypto.cpp"
   "flutter_window.cpp"
   "main.cpp"
   "utils.cpp"
   "win32_window.cpp"
   "${FLUTTER_MANAGED_DIR}/generated_plugin_registrant.cc"
-  "Runner.rc"
-  "runner.exe.manifest"
+
+
 )
 
 # Apply the standard set of build settings. This can be removed for applications
@@ -32,9 +35,12 @@ target_compile_definitions(${BINARY_NAME} PRIVATE "NOMINMAX")
 
 # Add dependency libraries and include directories. Add any application-specific
 # dependencies here.
-target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)
-target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib")
-target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
+apply_standard_settings(d8sleep_core)
+target_compile_definitions(d8sleep_core PRIVATE NOMINMAX)
+target_link_libraries(d8sleep_core PRIVATE flutter flutter_wrapper_app crypt32)
+target_link_libraries(d8sleep_core PRIVATE "dwmapi.lib")
+target_include_directories(d8sleep_core PRIVATE "${CMAKE_SOURCE_DIR}")
 
 # Run the Flutter tool portions of the build. This must not be removed.
-add_dependencies(${BINARY_NAME} flutter_assemble)
+add_dependencies(${BINARY_NAME} d8sleep_core)
+add_dependencies(d8sleep_core flutter_assemble)

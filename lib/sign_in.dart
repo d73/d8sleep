@@ -1,3 +1,4 @@
+import 'login_store.dart';
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 
@@ -8,9 +9,16 @@ class SignInPage extends StatefulWidget {
   const SignInPage({
     super.key,
     required this.clientFactory,
+    required this.store,
+    required this.restore,
+    required this.stay,
+    required this.onStay,
     required this.onConnected,
   });
   final http.Client Function()? clientFactory;
+  final LoginStore store;
+  final bool restore, stay;
+  final ValueChanged<bool> onStay;
   final ValueChanged<PodSession> onConnected;
   @override
   State<SignInPage> createState() => _SignInPageState();
@@ -34,6 +42,44 @@ class _SignInPageState extends State<SignInPage> {
     super.dispose();
   }
 
+  @override
+  void initState() {
+    super.initState();
+    if (widget.stay && widget.restore) {
+      busy = true;
+      restoreLogin();
+    }
+  }
+
+  Future<void> restoreLogin() async {
+    try {
+      final login = await widget.store.read();
+      if (!mounted || login == null) return;
+      final store = widget.store;
+      api.onRotation = (token) =>
+          store.save((refresh: token, device: login.device));
+      final count = await api.resume(login.refresh);
+      if (!mounted) return;
+      index = api.deviceIndex(login.device);
+      if (index < 0) {
+        devices = count;
+        index = 0;
+        error = 'The saved Pod is unavailable. Confirm a Pod to continue.';
+        return;
+      }
+      final pod = await api.read(index);
+      if (!mounted) return;
+      transferred = true;
+      widget.onConnected(PodSession(api, index + 1, pod));
+    } catch (_) {
+      error = 'Could not restore your session. Sign in to continue.';
+      index = 0;
+      api.onRotation = null;
+    } finally {
+      if (mounted && !transferred) setState(() => busy = false);
+    }
+  }
+
   Future<void> connect() async {
     if (busy) return;
     if (devices == 0 && (email.text.trim().isEmpty || password.text.isEmpty)) {
@@ -46,6 +92,9 @@ class _SignInPageState extends State<SignInPage> {
     });
     try {
       if (devices == 0) {
+        api.onRotation = null;
+        await widget.store.clear();
+        if (!mounted) return;
         final auth = api.signIn(email.text, password.text);
         password.clear();
         devices = await auth;
@@ -53,6 +102,28 @@ class _SignInPageState extends State<SignInPage> {
       }
       final pod = await api.read(index);
       if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+      if (widget.stay) {
+        final store = widget.store;
+        final device = api.deviceAt(index);
+        final token = api.refreshToken;
+        try {
+          if (token == null) throw const FormatException();
+          await store.save((refresh: token, device: device));
+          api.onRotation = (token) =>
+              store.save((refresh: token, device: device));
+        } catch (_) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text(
+                  'Could not save this login. You will need to sign in next time.',
+                ),
+              ),
+            );
+          }
+        }
+      }
+      if (!mounted) return;
       transferred = true;
       widget.onConnected(PodSession(api, index + 1, pod));
     } on PodError catch (e) {
@@ -99,6 +170,28 @@ class _SignInPageState extends State<SignInPage> {
                       obscureText: true,
                       onSubmitted: (_) => connect(),
                       decoration: const InputDecoration(labelText: 'Password'),
+                    ),
+                    const SizedBox(height: 8),
+                    CheckboxListTile(
+                      contentPadding: EdgeInsets.zero,
+                      controlAffinity: ListTileControlAffinity.leading,
+                      title: const Text('Stay logged in'),
+                      value: widget.stay,
+                      onChanged: busy
+                          ? null
+                          : (value) {
+                              widget.onStay(value!);
+                              if (!value) {
+                                widget.store.clear().catchError((Object _) {
+                                  if (mounted) {
+                                    setState(
+                                      () => error =
+                                          'Could not remove the previous login.',
+                                    );
+                                  }
+                                });
+                              }
+                            },
                     ),
                   ] else if (devices > 1) ...[
                     const Text(

@@ -4,16 +4,18 @@ A Flutter app for controlling the two sides of an Eight Sleep Pod. Windows is th
 
 ## Connect a Pod
 
-Sign in directly to the unofficial Eight Sleep API. If your account has several Pods, choose one and check its model and assigned side before applying changes. The app keeps the access token in memory and does not save the password. If access expires, sign out and sign in again.
+Sign in directly to the unofficial Eight Sleep API. If your account has several Pods, choose one and check its model and assigned side before applying changes. **Stay logged in** is checked by default. Clear it before signing in for an in-memory session. When enabled, d8sleep saves only the refresh token and selected Pod in `data/session.enc`. The access token stays in memory. The app never saves your password. Manual or idle sign-out clears the saved login. An expired or inaccessible session returns you to sign-in.
+
+Windows protects the file with the current user's DPAPI keys. Android uses a Keystore key, and iOS uses a device-only Keychain key. Moving to another device or OS generally requires signing in again. Keep personal files out of shared ZIPs.
 
 - **Pod Controls** uses the detected model name. The ring shows the target and the smaller marker shows the reported current level. Slide to preview, then select **Apply to Pod** to send the target. Switching tabs cancels the preview. Confirm power changes separately. Turning on requests smart mode.
 - **Status** shows connectivity, water status, mode, power and levels. Active sessions refresh every minute when no change is pending. A write rechecks the side assignment and reads back the result. Check unconfirmed changes manually before retrying.
 - **Sessions** combines recent intervals with imported nights for the selected sleeper. Choose a date or use the arrows to view the sleep score, stage durations and nightly averages and ranges when available. Timestamps use local time.
-- **Settings** provides the original accent colors, estimated temperatures and day/night modes. The idle menu signs out of the native app after inactivity. It does not turn off the Pod. Windows saves display and idle preferences in `%LOCALAPPDATA%\d8sleep\settings.json`.
+- **Settings** provides the original accent colors, estimated temperatures and day/night modes. The idle menu signs out of the native app after inactivity. It does not turn off the Pod. The app saves display, idle and login preferences in `config.jsonc` beside the Windows executable or under private mobile app storage. Settings writes regenerate the file without comments.
 
 ## Previous sessions
 
-The Python application is preserved on `obsolete`. Its original JSON session records can be copied from `data/sessions` to `%LOCALAPPDATA%\d8sleep\sessions` on Windows. Preserve the filenames. Each file is matched against the signed-in side and sleeper using the original filename digest. The app merges duplicate interval IDs and retains archived scores when a fresh interval lacks one. Recent online readings are merged in memory. Keep the local archive private and separate from redistributable builds.
+The Python application is preserved on `obsolete`. Its original JSON session records can be copied from `data/sessions` into the local `data/` folder. Windows also reads earlier imports from `%LOCALAPPDATA%\d8sleep\sessions`. Preserve the filenames. Each file is matched against the signed-in side and sleeper using the original filename digest. The app merges duplicate interval IDs and retains archived scores when a fresh interval lacks one. Recent online readings are merged in memory. Keep the local archive private and separate from redistributable builds.
 
 ## Development
 
@@ -26,7 +28,7 @@ flutter test
 flutter run -d windows
 ```
 
-For a Windows release, run `flutter build windows --release`. Keep the executable, DLLs and data directory together under `build/windows/x64/runner/Release`. A portable ZIP will also need the required Visual C++ runtime libraries. The executable alone is insufficient.
+For a Windows release, run `flutter build windows --release`. The native entry point loads `runtime/d8sleep_core.dll` in-process. Keep the complete `runtime/` folder with the executable.
 
 ## Read-only integration check
 
@@ -36,4 +38,4 @@ From a development checkout with an existing ignored `config/secrets/.env` conta
 
 Keep each release in its own numbered folder under `releases/`. Each folder contains one final ZIP and its extracted contents, with `d8sleep.exe` directly beside the ZIP. The folders are ignored by Git. The first three folders preserve the demo, classic and live builds. The tabbed app starts with `004-tabs`.
 
-After building and including the runtime DLLs, run `pwsh -File tool/package-windows.ps1 -Release 005-name` with a new number and descriptive name. The script checks the build contents, packages the app, extracts it and verifies the files. It refuses to replace an existing release.
+After building, run `pwsh -File tool/package-windows.ps1 -Release 006-name` with a new number and descriptive name. The script stages the executable, Flutter assets, DLLs, default configuration and an empty `data/` directory. It verifies the extracted files against the staging folder. For an alternate build path pass `-BuildDirectory build/windows/portable/runner/Release`. It refuses to replace an existing release.

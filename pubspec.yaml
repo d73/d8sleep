@@ -1,7 +1,7 @@
 name: d8sleep
 description: Cross-platform temperature controls for Eight Sleep.
 publish_to: none
-version: 0.1.0+1
+version: 0.2.0+2
 
 environment:
   sdk: ^3.10.0

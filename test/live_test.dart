@@ -1,3 +1,4 @@
+import 'package:d8sleep/login_store.dart';
 import 'dart:convert';
 
 import 'package:d8sleep/eight_api.dart';
@@ -8,7 +9,24 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 
+class MemoryLogin extends LoginStore {
+  MemoryLogin() : super(null);
+  SavedLogin? saved;
+  @override
+  Future<SavedLogin?> read() async => saved;
+  @override
+  Future<void> save(SavedLogin login) async {
+    saved = login;
+  }
+
+  @override
+  Future<void> clear() async {
+    saved = null;
+  }
+}
+
 class FakePod {
+  int renewals = 0;
   String left = 'user-a';
   int target = -35;
   int writes = 0;
@@ -24,7 +42,17 @@ class FakePod {
       expect(request.method, 'POST');
       expect(request.headers.containsKey('Authorization'), isFalse);
       if (redirect) return http.Response('private response', 307);
-      return json({'access_token': 'fixture-token'});
+      final body = jsonDecode(request.body);
+      if (body['grant_type'] == 'refresh_token') {
+        expect(body.containsKey('password'), isFalse);
+        expect(body['refresh_token'], 'fixture-refresh');
+        renewals++;
+      }
+      return json({
+        'access_token': 'fixture-token',
+        'refresh_token': renewals > 0 ? 'rotated' : 'fixture-refresh',
+        'expires_in': 72000,
+      });
     }
     expect(request.headers['Authorization'], 'Bearer fixture-token');
     if (expired) return http.Response('private response', 401);
@@ -93,6 +121,49 @@ class FakePod {
 }
 
 void main() {
+  test('JSONC preserves comment markers inside strings', () {
+    expect(
+      decodeConfig(
+        '{"name":"a//b",/*comment*/"stayLoggedIn":false}//tail',
+      )['stayLoggedIn'],
+      isFalse,
+    );
+  });
+  testWidgets(
+    'restores the selected Pod and rotates the token, without sending controls',
+    (tester) async {
+      final store = MemoryLogin()
+        ..saved = (refresh: 'fixture-refresh', device: 'pod');
+      final fake = FakePod();
+      await tester.pumpWidget(
+        SleepApp(clientFactory: () => fake.client, loginStore: store),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Live'), findsOneWidget);
+      expect(fake.renewals, 1);
+      expect(fake.writes, 0);
+      expect(store.saved?.refresh, 'rotated');
+      await tester.pumpWidget(const SizedBox());
+      expect(store.saved?.refresh, 'rotated');
+    },
+  );
+  testWidgets('unchecking stay logged in leaves no login', (tester) async {
+    final store = MemoryLogin();
+    final fake = FakePod();
+    await tester.pumpWidget(
+      SleepApp(clientFactory: () => fake.client, loginStore: store),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Stay logged in'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).first, 'demo@example.com');
+    await tester.enterText(find.byType(TextField).last, 'test');
+    await tester.tap(find.text('Sign in'));
+    await tester.pumpAndSettle();
+    expect(find.text('Live'), findsOneWidget);
+    expect(store.saved, isNull);
+    await tester.pumpWidget(const SizedBox());
+  });
   test(
     'reads tenths, verifies changes, and blocks a reassigned side',
     () async {
@@ -148,7 +219,15 @@ void main() {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = const Size(320, 760);
       addTearDown(tester.view.reset);
-      await tester.pumpWidget(SleepApp(clientFactory: () => fake.client));
+      final store = MemoryLogin();
+      await tester.pumpWidget(
+        SleepApp(clientFactory: () => fake.client, loginStore: store),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
+        true,
+      );
       Future<void> tap(String label) async {
         await tester.ensureVisible(find.text(label));
         await tester.pumpAndSettle();
@@ -199,7 +278,9 @@ void main() {
         Brightness.light,
       );
       expect(find.byType(Drawer), findsNothing);
+      expect(store.saved?.refresh, 'fixture-refresh');
       await tap('Sign out');
+      expect(store.saved, isNull);
       expect(find.text('Sign in to Eight Sleep'), findsOneWidget);
       expect(find.text('Pod Test'), findsNothing);
     },

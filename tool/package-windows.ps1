@@ -1,27 +1,48 @@
-# Run after building the Windows x64 release and adding the VC runtime DLLs.
-param([Parameter(Mandatory)][ValidatePattern('^[0-9]{3,}-[a-zA-Z0-9-]+$')][string]$Release)
+# Stage only the built app and its runtime, never an installed user's files.
+param(
+    [Parameter(Mandatory)][ValidatePattern('^[0-9]{3,}-[a-zA-Z0-9-]+$')][string]$Release,
+    [string]$BuildDirectory = 'build/windows/x64/runner/Release',
+    [string]$Redist
+)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$source = Join-Path $root 'build/windows/x64/runner/Release'
+$source = Join-Path $root $BuildDirectory
 $destination = Join-Path $root "releases/$Release"
 if (Test-Path -LiteralPath $destination) { throw 'Use a new release number. Existing releases are preserved.' }
-$required = @('d8sleep.exe', 'flutter_windows.dll', 'vcruntime140.dll', 'vcruntime140_1.dll',
-    'msvcp140.dll', 'data/app.so', 'data/icudtl.dat', 'data/flutter_assets/AssetManifest.bin')
+if (!$Redist) {
+    $Redist = Get-ChildItem -Path "$env:ProgramFiles/Microsoft Visual Studio/2022/*/VC/Redist/MSVC/*/x64/Microsoft.VC143.CRT" -Directory |
+        Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+}
+if (!$Redist) { throw 'Specify the MSVC x64 CRT directory with -Redist.' }
+$required = @('d8sleep.exe', 'runtime/flutter_windows.dll', 'runtime/d8sleep_core.dll',
+    'runtime/app.so', 'runtime/icudtl.dat', 'runtime/flutter_assets/AssetManifest.bin')
+$stage = Join-Path $root "build/packages/$Release"
+if (Test-Path -LiteralPath $stage) { throw 'Staging folder already exists.' }
+New-Item -ItemType Directory -Path "$stage/data", "$stage/runtime" | Out-Null
 foreach ($item in $required) {
     if (!(Test-Path -LiteralPath (Join-Path $source $item) -PathType Leaf)) { throw "Missing runtime file $item" }
+    if ($item -notlike 'runtime/flutter_assets/*') {
+        Copy-Item -LiteralPath (Join-Path $source $item) -Destination (Join-Path $stage $item)
+    }
 }
-$files = Get-ChildItem -LiteralPath $source -Recurse -File -Force
+Copy-Item -LiteralPath "$source/runtime/flutter_assets" -Destination "$stage/runtime" -Recurse
+foreach ($dll in 'vcruntime140.dll','vcruntime140_1.dll','msvcp140.dll') {
+    Copy-Item -LiteralPath (Join-Path $Redist $dll) -Destination "$stage/runtime"
+}
+Copy-Item -LiteralPath "$root/tool/config.default.jsonc" -Destination "$stage/config.jsonc"
+$files = Get-ChildItem -LiteralPath $stage -Recurse -File -Force
 foreach ($file in $files) {
-    $relative = [IO.Path]::GetRelativePath($source, $file.FullName).Replace('\','/')
-    if ($relative -notin $required -and $relative -notlike 'data/flutter_assets/*') { throw "Unexpected build file $relative" }
-    if ($relative -match '(^|/)(\.env|secrets|sessions|credentials)(/|$)') { throw 'Private files cannot be packaged.' }
+    $relative = [IO.Path]::GetRelativePath($stage, $file.FullName).Replace('\','/')
+    if ($relative -match '(^|/)(\.env|secrets|sessions|credentials|session\.enc)(/|$)' -or $relative -like 'data/*') {
+        throw 'Private files cannot be packaged.'
+    }
 }
 New-Item -ItemType Directory -Path $destination | Out-Null
 $zip = Join-Path $destination "d8sleep-windows-x64-$Release.zip"
-[IO.Compression.ZipFile]::CreateFromDirectory($source, $zip)
+[IO.Compression.ZipFile]::CreateFromDirectory($stage, $zip)
 [IO.Compression.ZipFile]::ExtractToDirectory($zip, $destination)
 foreach ($file in $files) {
-    $copy = Join-Path $destination ([IO.Path]::GetRelativePath($source,$file.FullName))
+    $copy = Join-Path $destination ([IO.Path]::GetRelativePath($stage,$file.FullName))
     if ((Get-FileHash -LiteralPath $file.FullName).Hash -ne (Get-FileHash -LiteralPath $copy).Hash) {
         throw 'Extracted file failed verification.'
     }
