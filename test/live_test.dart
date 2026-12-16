@@ -291,6 +291,8 @@ void main() {
     expect(tester.state<ScrollableState>(scroll).position.maxScrollExtent, 0);
     await tester.tap(find.byTooltip('Chart colors and order'));
     await tester.pumpAndSettle();
+    expect(find.text('Deep'), findsNothing);
+    expect(find.byTooltip('Choose color'), findsNWidgets(5));
     expect(tester.getRect(timeline), original);
     expect(tester.getRect(find.text('Charts')), tabs);
     expect(
@@ -308,6 +310,17 @@ void main() {
     await tester.tap(find.text('Summary'));
     await tester.pumpAndSettle();
     expect(find.text('73'), findsOneWidget);
+    await tester.tap(find.byTooltip('Sleep stage colors'));
+    await tester.pumpAndSettle();
+    for (final label in stages.values) {
+      expect(find.text(label), findsOneWidget);
+    }
+    expect(find.byTooltip('Choose color'), findsNWidgets(4));
+    expect(find.byTooltip('Move down'), findsNothing);
+    await tester.tap(find.byTooltip('Reset sleep stage colors'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Close sleep stage editor'));
+    await tester.pumpAndSettle();
     expect(find.byType(Timeline), findsNothing);
     await tester.tap(find.text('Charts'));
     await tester.pumpAndSettle();
@@ -316,10 +329,25 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Chart colors and order'));
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('Awake'));
+    expect(find.text('Awake'), findsNothing);
+    await tester.ensureVisible(find.byTooltip('Move down').last);
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
+  });
+  test('chart and sleep stage resets are independent', () {
+    final prefs = ChartPrefs();
+    prefs.colors['deep'] = 0xff123456;
+    prefs.resetCharts();
+    expect(prefs.colors['deep'], 0xff123456);
+    prefs.colors['hrv'] = 0xff234567;
+    prefs.active.remove('hrv');
+    prefs.order.insert(0, prefs.order.removeLast());
+    prefs.resetStages();
+    expect(prefs.colors['deep'], defaults['deep']);
+    expect(prefs.colors['hrv'], 0xff234567);
+    expect(prefs.active.contains('hrv'), isFalse);
+    expect(prefs.order.first, 'tempRoomC');
   });
   test('JSONC preserves comment markers inside strings', () {
     expect(

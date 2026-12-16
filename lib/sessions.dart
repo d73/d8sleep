@@ -164,47 +164,59 @@ class _SessionsTabState extends State<SessionsTab> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Wrap(
-                spacing: 18,
-                runSpacing: 10,
-                crossAxisAlignment: WrapCrossAlignment.center,
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Semantics(
-                    label: 'Sleep score',
-                    child: SizedBox.square(
-                      dimension: 66,
-                      child: Stack(
-                        alignment: Alignment.center,
-                        children: [
-                          Positioned.fill(
-                            child: CircularProgressIndicator(
-                              value: ((score ?? 0) / 100).clamp(0.0, 1.0),
-                              backgroundColor: scheme.outline,
-                              color: scheme.primary,
-                              strokeWidth: 6,
+                  Expanded(
+                    child: Wrap(
+                      spacing: 18,
+                      runSpacing: 10,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Semantics(
+                          label: 'Sleep score',
+                          child: SizedBox.square(
+                            dimension: 66,
+                            child: Stack(
+                              alignment: Alignment.center,
+                              children: [
+                                Positioned.fill(
+                                  child: CircularProgressIndicator(
+                                    value: ((score ?? 0) / 100).clamp(0.0, 1.0),
+                                    backgroundColor: scheme.outline,
+                                    color: scheme.primary,
+                                    strokeWidth: 6,
+                                  ),
+                                ),
+                                Text(
+                                  score?.round().toString() ?? '—',
+                                  style: Theme.of(context).textTheme.titleLarge,
+                                ),
+                              ],
                             ),
                           ),
-                          Text(
-                            score?.round().toString() ?? '—',
-                            style: Theme.of(context).textTheme.titleLarge,
-                          ),
-                        ],
-                      ),
+                        ),
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              duration(night.duration('sleepDuration')),
+                              style: Theme.of(context).textTheme.headlineSmall,
+                            ),
+                            Text(
+                              night.interval['incomplete'] == true
+                                  ? 'Asleep · incomplete'
+                                  : 'Asleep',
+                            ),
+                          ],
+                        ),
+                      ],
                     ),
                   ),
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        duration(night.duration('sleepDuration')),
-                        style: Theme.of(context).textTheme.headlineSmall,
-                      ),
-                      Text(
-                        night.interval['incomplete'] == true
-                            ? 'Asleep · incomplete'
-                            : 'Asleep',
-                      ),
-                    ],
+                  IconButton(
+                    tooltip: 'Sleep stage colors',
+                    onPressed: openPalette,
+                    icon: const Icon(Icons.tune),
                   ),
                 ],
               ),
@@ -295,7 +307,7 @@ class _SessionsTabState extends State<SessionsTab> {
         child: Dialog(
           alignment: Alignment.topCenter,
           insetPadding: const EdgeInsets.all(12),
-          constraints: const BoxConstraints(maxWidth: 560),
+          constraints: const BoxConstraints(maxWidth: 360),
           child: StatefulBuilder(
             builder: (context, rebuild) {
               void update(VoidCallback action) {
@@ -314,19 +326,27 @@ class _SessionsTabState extends State<SessionsTab> {
                       children: [
                         Expanded(
                           child: Text(
-                            'Chart colors and order',
+                            widget.charts
+                                ? 'Chart colors and order'
+                                : 'Sleep stage colors',
                             style: Theme.of(context).textTheme.titleMedium,
                           ),
                         ),
                         IconButton(
-                          tooltip: 'Reset chart defaults',
+                          tooltip: widget.charts
+                              ? 'Reset chart defaults'
+                              : 'Reset sleep stage colors',
                           icon: const Icon(Icons.restore),
                           onPressed: () => update(
-                            () => widget.prefs.load(ChartPrefs().toJson()),
+                            widget.charts
+                                ? widget.prefs.resetCharts
+                                : widget.prefs.resetStages,
                           ),
                         ),
                         IconButton(
-                          tooltip: 'Close chart editor',
+                          tooltip: widget.charts
+                              ? 'Close chart editor'
+                              : 'Close sleep stage editor',
                           icon: const Icon(Icons.close),
                           onPressed: () => Navigator.pop(dialogContext),
                         ),
@@ -392,39 +412,13 @@ class _SessionsTabState extends State<SessionsTab> {
         ],
       ],
     );
-    return LayoutBuilder(
-      builder: (context, c) {
-        final compact =
-            c.maxWidth >= 475 &&
-            MediaQuery.textScalerOf(context).scale(14) <= 17;
-        if (!compact) {
-          return Column(
-            children: [
-              for (final k in [...order, ...stages.keys]) item(k),
-            ],
-          );
-        }
-        return Theme(
-          data: Theme.of(context).copyWith(
-            visualDensity: VisualDensity.compact,
-            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-          ),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                flex: 3,
-                child: Column(children: [for (final k in order) item(k)]),
-              ),
-              const SizedBox(width: 20),
-              Expanded(
-                flex: 2,
-                child: Column(children: [for (final k in stages.keys) item(k)]),
-              ),
-            ],
-          ),
-        );
-      },
+    final keys = widget.charts ? order : stages.keys;
+    return Theme(
+      data: Theme.of(context).copyWith(
+        visualDensity: VisualDensity.compact,
+        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      ),
+      child: Column(children: [for (final k in keys) item(k)]),
     );
   }
 

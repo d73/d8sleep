@@ -33,6 +33,24 @@ class ChartPrefs {
   final active = metrics.keys.toSet();
   final order = metrics.keys.toList();
   Color color(String key) => Color(colors[key] ?? 0);
+  void resetCharts() {
+    for (final key in metrics.keys) {
+      colors[key] = defaults[key]!;
+    }
+    order
+      ..clear()
+      ..addAll(metrics.keys);
+    active
+      ..clear()
+      ..addAll(metrics.keys);
+  }
+
+  void resetStages() {
+    for (final key in stages.keys) {
+      colors[key] = defaults[key]!;
+    }
+  }
+
   void load(dynamic data) {
     if (data is! Map) return;
     for (final key in colors.keys.toList()) {
