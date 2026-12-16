@@ -1,3 +1,8 @@
+import 'dart:async';
+import 'package:http/http.dart' as http;
+import 'eight_api.dart';
+import 'pod_session.dart';
+import 'sign_in.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'level_control.dart';
@@ -14,7 +19,8 @@ const accents = {
 };
 
 class SleepApp extends StatefulWidget {
-  const SleepApp({super.key});
+  const SleepApp({super.key, this.clientFactory});
+  final http.Client Function()? clientFactory;
   @override
   State<SleepApp> createState() => _SleepAppState();
 }
@@ -51,6 +57,7 @@ class _SleepAppState extends State<SleepApp> {
         dividerColor: scheme.outline,
       ),
       home: Dashboard(
+        clientFactory: widget.clientFactory,
         onAccent: (c) => setState(() => accent = c),
         onDay: (v) => setState(() => day = v),
       ),
@@ -59,7 +66,13 @@ class _SleepAppState extends State<SleepApp> {
 }
 
 class Dashboard extends StatefulWidget {
-  const Dashboard({super.key, required this.onAccent, required this.onDay});
+  final http.Client Function()? clientFactory;
+  const Dashboard({
+    super.key,
+    this.clientFactory,
+    required this.onAccent,
+    required this.onDay,
+  });
   final ValueChanged<Color> onAccent;
   final ValueChanged<bool> onDay;
   @override
@@ -71,13 +84,187 @@ class _DashboardState extends State<Dashboard> {
     const SideSettings(level: -3, enabled: true),
     const SideSettings(level: 2, enabled: true),
   ];
-  static const names = ['Left', 'Right'];
+  static const demoNames = ['Left', 'Right'];
   static const demoLevels = [-1, 1];
   int selected = 0;
   bool settings = false;
   String unit = 'Off';
   final panels = <int>{};
-  SideSettings get side => sides[selected];
+  PodSession? session;
+  Timer? timer;
+  int? pending;
+  bool confirming = false;
+  bool get live => session != null;
+  List<String> get names =>
+      session?.pod.sides.map((s) => s.name).toList() ?? demoNames;
+  Reading? get reading => session?.pod.sides[selected];
+  num? get current => live ? reading!.current : demoLevels[selected];
+  String get connection => !live
+      ? 'Demo mode'
+      : session!.error != null
+      ? 'Stale'
+      : session!.pod.online == false
+      ? 'Offline'
+      : 'Live';
+  bool get writable =>
+      !live || (session!.canChange && reading!.power != null && !confirming);
+  SideSettings get side => live
+      ? SideSettings(
+          level: pending ?? reading!.target ?? 0,
+          enabled: reading!.power == true,
+        )
+      : sides[selected];
+
+  void sync() {
+    final prior = selectedName;
+    final next = names.indexOf(prior);
+    selected = next < 0 ? 0 : next;
+    selectedName = names[selected];
+    setState(() {});
+  }
+
+  String selectedName = 'Left';
+
+  Future<void> connect() async {
+    final api = EightApi(widget.clientFactory?.call() ?? http.Client());
+    final result = await showDialog<PodSession>(
+      context: context,
+      builder: (_) => SignInDialog(api: api),
+    );
+    if (result == null) return;
+    if (!mounted) {
+      result.dispose();
+      return;
+    }
+    session = result..addListener(sync);
+    selectedName = names.first;
+    sync();
+    timer = Timer.periodic(const Duration(minutes: 1), (_) {
+      if (!confirming &&
+          pending == null &&
+          result.error == null &&
+          WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+        result.refresh();
+      }
+    });
+  }
+
+  void disconnect() {
+    timer?.cancel();
+    session?.dispose();
+    session = null;
+    selected = 0;
+    selectedName = demoNames.first;
+    pending = null;
+  }
+
+  @override
+  void dispose() {
+    disconnect();
+    super.dispose();
+  }
+
+  Future<void> power() async {
+    if (!live) {
+      update(side.toggle());
+      return;
+    }
+    final s = session!;
+    final r = reading!;
+    final next = !side.enabled;
+    confirming = true;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Turn ${r.name} ${next ? "on" : "off"}?'),
+        content: Text(
+          'This changes Pod ${s.number} (${s.pod.model}).${next ? " Smart mode will start." : ""}',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(next ? 'Turn on' : 'Turn off'),
+          ),
+        ],
+      ),
+    );
+    confirming = false;
+    if (mounted && ok == true) await s.change(r, power: next);
+  }
+
+  Widget account() {
+    final s = session;
+    if (s == null) {
+      return Center(
+        child: TextButton.icon(
+          onPressed: connect,
+          icon: const Icon(Icons.login, size: 18),
+          label: Text(
+            'Sign in to Eight Sleep',
+            style: TextStyle(color: colors.onSurface),
+          ),
+        ),
+      );
+    }
+    final last = TimeOfDay.fromDateTime(s.checked).format(context);
+    return Column(
+      children: [
+        if (s.busy) const LinearProgressIndicator(),
+        if (s.error != null)
+          Text(s.error!, style: TextStyle(color: colors.error)),
+        if (pending != null) ...[
+          Text(
+            'Pod ${s.number} · ${names[selected]} · Set target to ${signed(pending!)}?',
+          ),
+          Wrap(
+            children: [
+              TextButton(
+                onPressed: () => setState(() => pending = null),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: writable
+                    ? () {
+                        final level = pending!;
+                        setState(() => pending = null);
+                        s.change(reading!, level: level);
+                      }
+                    : null,
+                child: const Text('Apply to Pod'),
+              ),
+            ],
+          ),
+        ] else
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(
+                'Pod ${s.number} · $last',
+                style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
+              ),
+              IconButton(
+                tooltip: 'Refresh Pod',
+                onPressed: s.busy ? null : s.refresh,
+                icon: const Icon(Icons.refresh),
+              ),
+              TextButton(
+                onPressed: s.busy ? null : () => setState(disconnect),
+                child: Text(
+                  'Sign out',
+                  style: TextStyle(color: colors.onSurface),
+                ),
+              ),
+            ],
+          ),
+      ],
+    );
+  }
+
   ColorScheme get colors => Theme.of(context).colorScheme;
   bool get day => colors.brightness == Brightness.light;
   void update(SideSettings next) => setState(() => sides[selected] = next);
@@ -166,17 +353,34 @@ class _DashboardState extends State<Dashboard> {
               children: [
                 header(),
                 const SizedBox(height: 18),
-                sideSelector(),
-                LevelControl(
-                  side: side,
-                  current: demoLevels[selected],
-                  unit: unit,
-                  onChange: (n) => update(side.withLevel(n)),
-                ),
+                if (names.length > 1) sideSelector(),
+                if (live && reading!.target == null)
+                  const Padding(
+                    padding: EdgeInsets.all(64),
+                    child: Text('Target unavailable'),
+                  )
+                else
+                  LevelControl(
+                    side: side,
+                    current: current,
+                    unit: unit,
+                    onChange: !writable
+                        ? null
+                        : (n) {
+                            if (live) {
+                              setState(
+                                () => pending = n == reading!.target ? null : n,
+                              );
+                            } else {
+                              update(side.withLevel(n));
+                            }
+                          },
+                  ),
                 const SizedBox(height: 25),
                 const Divider(height: 1),
                 const SizedBox(height: 16),
                 footer(),
+                account(),
               ],
             ),
           ),
@@ -193,8 +397,8 @@ class _DashboardState extends State<Dashboard> {
           spacing: 10,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            const Text(
-              'Pod',
+            Text(
+              session?.pod.model ?? 'Pod',
               style: TextStyle(
                 fontSize: 20,
                 fontWeight: FontWeight.bold,
@@ -207,7 +411,7 @@ class _DashboardState extends State<Dashboard> {
                 Icon(Icons.circle, size: 7, color: colors.onSurfaceVariant),
                 const SizedBox(width: 7),
                 Text(
-                  'Demo mode',
+                  connection,
                   style: TextStyle(
                     fontSize: 12,
                     color: colors.onSurfaceVariant,
@@ -240,8 +444,14 @@ class _DashboardState extends State<Dashboard> {
               color: side.enabled ? const Color(0xff52725f) : colors.primary,
             ),
           ),
-          onPressed: () => update(side.toggle()),
-          child: Text(side.enabled ? 'On' : 'Off'),
+          onPressed: writable && pending == null ? power : null,
+          child: Text(
+            live && reading!.power == null
+                ? '—'
+                : side.enabled
+                ? 'On'
+                : 'Off',
+          ),
         ),
       ),
     ],
@@ -249,7 +459,7 @@ class _DashboardState extends State<Dashboard> {
   Widget sideSelector() => Row(
     spacing: 6,
     children: [
-      for (int i = 0; i < 2; i++)
+      for (int i = 0; i < names.length; i++)
         Expanded(
           child: Semantics(
             selected: selected == i,
@@ -267,7 +477,12 @@ class _DashboardState extends State<Dashboard> {
                     ? Colors.white
                     : colors.onSurfaceVariant,
               ),
-              onPressed: () => setState(() => selected = i),
+              onPressed: pending != null || session?.busy == true
+                  ? null
+                  : () => setState(() {
+                      selected = i;
+                      selectedName = names[i];
+                    }),
               child: Text(names[i]),
             ),
           ),
@@ -285,14 +500,14 @@ class _DashboardState extends State<Dashboard> {
         onPressed: () => setState(() => settings = !settings),
         icon: const Icon(Icons.settings_outlined, size: 20),
       ),
-      if (side.enabled)
+      if (side.enabled && current != null)
         Expanded(
           child: Text.rich(
             TextSpan(
               text: 'Currently at ',
               children: [
                 TextSpan(
-                  text: signed(demoLevels[selected]),
+                  text: signed(current!),
                   style: TextStyle(
                     fontWeight: FontWeight.bold,
                     color: colors.onSurface,
@@ -506,14 +721,39 @@ class _DashboardState extends State<Dashboard> {
             ],
           ),
           Text(
-            'Demo mode · ${names[selected]}',
+            '$connection · ${names[selected]}',
             style: TextStyle(color: colors.onSurfaceVariant),
           ),
           if (status) ...[
-            tile('Power', side.enabled ? 'On' : 'Off'),
-            tile('Target', signed(side.level)),
-            tile('Current', side.enabled ? signed(demoLevels[selected]) : '—'),
-            tile('Device details', 'No Pod connected.'),
+            tile(
+              'Power',
+              live && reading!.power == null
+                  ? 'Unknown'
+                  : side.enabled
+                  ? 'On'
+                  : 'Off',
+            ),
+            tile(
+              'Target',
+              live
+                  ? (reading!.target == null ? '—' : signed(reading!.target!))
+                  : signed(side.level),
+            ),
+            tile(
+              'Current',
+              side.enabled && current != null ? signed(current!) : '—',
+            ),
+            if (!live)
+              tile('Device details', 'No Pod connected.')
+            else ...[
+              tile('Device', session!.pod.model),
+              tile('Water', switch (session!.pod.water) {
+                true => 'Water present',
+                false => 'Low or absent',
+                null => 'Unknown',
+              }),
+              tile('Mode', reading!.mode ?? 'Unknown'),
+            ],
           ] else ...[
             tile('Night summary', 'No session data available.'),
             tile('Session over time', 'No session samples available.'),

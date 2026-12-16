@@ -2,10 +2,15 @@ import 'package:material_ui/material_ui.dart';
 
 import 'side_settings.dart';
 
-String signed(int value) => value > 0 ? '+$value' : '$value';
+String signed(num value) {
+  final text = value == value.round()
+      ? value.round().toString()
+      : value.toStringAsFixed(1);
+  return value > 0 ? "+$text" : text;
+}
 
 // Community estimates used by the original app, in tenths of a level and °F.
-String estimate(int level, String unit) {
+String estimate(num level, String unit) {
   const points = [
     (-100, 55),
     (-90, 61),
@@ -38,9 +43,9 @@ class LevelControl extends StatelessWidget {
     required this.onChange,
   });
   final SideSettings side;
-  final int current;
+  final num? current;
   final String unit;
-  final ValueChanged<int> onChange;
+  final ValueChanged<int>? onChange;
 
   @override
   Widget build(BuildContext context) {
@@ -106,11 +111,11 @@ class LevelControl extends StatelessWidget {
                   ),
                 ),
               ),
-              if (side.enabled)
+              if (side.enabled && current != null)
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 6),
                   child: Align(
-                    alignment: Alignment(current / 10, 0),
+                    alignment: Alignment(current! / 10, 0),
                     child: Container(
                       width: 20,
                       height: 20,
@@ -144,8 +149,8 @@ class LevelControl extends StatelessWidget {
                       divisions: 20,
                       value: side.level.toDouble(),
                       semanticFormatterCallback: (v) => signed(v.round()),
-                      onChanged: side.enabled
-                          ? (v) => onChange(v.round())
+                      onChanged: side.enabled && onChange != null
+                          ? (v) => onChange!(v.round())
                           : null,
                     ),
                   ),

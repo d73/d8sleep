@@ -1,0 +1,242 @@
+import 'dart:async';
+import 'dart:convert';
+import 'package:http/http.dart' as http;
+
+// Public community client identifiers from the original pyEight integration.
+// Personally assigned credentials never belong here.
+const _publicId = '0894c7f33bb94800a03f1f4df13a4f38';
+const _publicSecret =
+    'f0954a3ed5763ba3d06834c73731a32f15f168f47d4f164751275def86db0c76';
+
+class PodError implements Exception {
+  const PodError(this.message);
+  final String message;
+  @override
+  String toString() => message;
+}
+
+typedef Json = Map<String, dynamic>;
+const _invalid = PodError('Unexpected Eight Sleep response.');
+String _id(dynamic id) {
+  if (id is! String && id is! int) throw _invalid;
+  final text = id.toString();
+  if (text.trim().isEmpty || text == '.' || text == '..') throw _invalid;
+  return Uri.encodeComponent(text);
+}
+
+class Reading {
+  const Reading(this.name, this._user, this.mode, this.target, this.current);
+  final String name, _user;
+  final String? mode;
+  final num? target, current;
+  bool? get power => mode == null ? null : mode != 'off';
+
+  factory Reading.parse(String side, String user, Json data) {
+    num? level(dynamic value) =>
+        value is num && value >= -100 && value <= 100 ? value / 10 : null;
+    final state = data['currentState'];
+    final mode = state is Json ? state['type'] : null;
+    return Reading(
+      side,
+      user,
+      mode is String && mode.isNotEmpty ? mode : null,
+      level(data['currentLevel']),
+      level(data['currentDeviceLevel']),
+    );
+  }
+}
+
+class Pod {
+  const Pod(this._id, this.model, this.sides, this.online, this.water);
+  final String _id, model;
+  final List<Reading> sides;
+  final bool? online, water;
+}
+
+class EightApi {
+  EightApi(this._http);
+  final http.Client _http;
+  String? _token;
+  static const _client = 'https://client-api.8slp.net/v1';
+  static const _app = 'https://app-api.8slp.net/v1';
+
+  Future<Json> _request(String method, String url, [Json? body]) async {
+    final request = http.Request(method, Uri.parse(url))
+      ..followRedirects = false;
+    request.headers['Accept'] = 'application/json';
+    if (method != 'POST') {
+      if (_token == null) throw const PodError('Sign in again.');
+      request.headers['Authorization'] = 'Bearer $_token';
+    }
+    if (body != null) {
+      request.headers['Content-Type'] = 'application/json';
+      request.bodyBytes = utf8.encode(jsonEncode(body));
+    }
+    try {
+      final response = await _http
+          .send(request)
+          .then(http.Response.fromStream)
+          .timeout(const Duration(seconds: 20));
+      if ([401, 403].contains(response.statusCode)) {
+        _token = null;
+        throw const PodError('Access denied or expired. Sign in again.');
+      }
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw PodError('Eight Sleep returned HTTP ${response.statusCode}.');
+      }
+      if (method == 'PUT') return {};
+      final result = jsonDecode(utf8.decode(response.bodyBytes));
+      if (result is! Json) throw _invalid;
+      return result;
+    } on PodError {
+      rethrow;
+    } on FormatException {
+      throw _invalid;
+    } catch (_) {
+      throw const PodError(
+        'Could not reach Eight Sleep. Check your connection.',
+      );
+    }
+  }
+
+  Future<int> signIn(
+    String email,
+    String password, {
+    String? clientId,
+    String? clientSecret,
+  }) async {
+    _token = null;
+    final auth = await _request('POST', 'https://auth-api.8slp.net/v1/tokens', {
+      'client_id': clientId ?? _publicId,
+      'client_secret': clientSecret ?? _publicSecret,
+      'grant_type': 'password',
+      'username': email.trim(),
+      'password': password,
+    });
+    final token = auth['access_token'];
+    if (token is! String || token.trim().isEmpty) throw _invalid;
+    _token = token;
+    final user = (await _request('GET', '$_client/users/me'))['user'];
+    final devices = user is Json ? user['devices'] : null;
+    if (devices is! List) throw _invalid;
+    _devices = devices.map(_id).toSet().toList();
+    if (_devices.isEmpty) {
+      throw const PodError('No Pod found for this account.');
+    }
+    return _devices.length;
+  }
+
+  List<String> _devices = [];
+  Future<Pod> read(int index) async {
+    final device = _devices[index];
+    final data = (await _request(
+      'GET',
+      '$_client/devices/$device?filter=leftUserId,rightUserId,awaySides,modelString,online,hasWater',
+    ))['result'];
+    if (data is! Json) throw _invalid;
+    final owners = <String, String>{};
+    void assign(String side, dynamic value) {
+      if (value != null && value != '') owners[_id(value)] = side;
+    }
+
+    assign('Left', data['leftUserId']);
+    assign('Right', data['rightUserId']);
+    final away = data['awaySides'];
+    if (away is Json) {
+      for (final entry in away.entries) {
+        final name = const {
+          'left': 'Left',
+          'leftuserid': 'Left',
+          'right': 'Right',
+          'rightuserid': 'Right',
+          'solo': 'Solo',
+        }[entry.key.toLowerCase()];
+        if (name != null) assign(name, entry.value);
+      }
+    }
+    if (owners.isEmpty) {
+      throw const PodError('No sides are assigned to this Pod.');
+    }
+    final users = {for (final e in owners.entries) e.value: e.key};
+    final sides = <Reading>[];
+    for (final name in ['Left', 'Right', 'Solo']) {
+      final uid = users[name];
+      if (uid != null) {
+        sides.add(
+          Reading.parse(
+            name,
+            uid,
+            await _request('GET', '$_app/users/$uid/temperature'),
+          ),
+        );
+      }
+    }
+    final model = data['modelString'];
+    return Pod(
+      device,
+      model is String && model.isNotEmpty ? model : 'Pod',
+      List.unmodifiable(sides),
+      data['online'] is bool ? data['online'] : null,
+      data['hasWater'] is bool ? data['hasWater'] : null,
+    );
+  }
+
+  // Recheck assignment before a command. Never replay a PUT on failure.
+  Future<Pod> change(
+    int index,
+    Pod previous,
+    Reading side, {
+    bool? power,
+    int? level,
+  }) async {
+    if ((power == null) == (level == null) ||
+        (level != null && level.abs() > 10)) {
+      throw ArgumentError('Invalid Pod command');
+    }
+    final fresh = await read(index);
+    final match = fresh.sides
+        .where((s) => s.name == side.name && s._user == side._user)
+        .firstOrNull;
+    if (fresh._id != previous._id ||
+        fresh.online == false ||
+        match == null ||
+        match.power == null ||
+        match.power != side.power ||
+        (level != null &&
+            (match.power != true || match.target != side.target))) {
+      throw const PodError(
+        'Pod state changed or unavailable. Refresh before trying again.',
+      );
+    }
+    try {
+      await _request(
+        'PUT',
+        '$_app/users/${match._user}/temperature',
+        power != null
+            ? {
+                'currentState': {'type': power ? 'smart' : 'off'},
+              }
+            : {'currentLevel': level! * 10},
+      );
+      final updated = await read(index);
+      final actual = updated.sides
+          .where((s) => s.name == side.name && s._user == side._user)
+          .firstOrNull;
+      if (actual != null &&
+          (power != null ? actual.power == power : actual.target == level)) {
+        return updated;
+      }
+    } on PodError {
+      /* A write may have reached the Pod even if the response failed. */
+    }
+    throw const PodError(
+      'Change unconfirmed. Refresh and check the Pod before retrying.',
+    );
+  }
+
+  void close() {
+    _token = null;
+    _devices = [];
+    _http.close();
+  }
+}

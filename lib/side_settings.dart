@@ -3,7 +3,7 @@ class SideSettings {
   static const minimum = -10;
   static const maximum = 10;
 
-  final int level;
+  final num level;
   final bool enabled;
 
   const SideSettings({this.level = 0, this.enabled = false})

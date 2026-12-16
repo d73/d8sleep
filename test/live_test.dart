@@ -1,0 +1,161 @@
+import 'dart:convert';
+
+import 'package:d8sleep/eight_api.dart';
+import 'package:d8sleep/main.dart';
+import 'package:d8sleep/pod_session.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:material_ui/material_ui.dart';
+
+class FakePod {
+  String left = 'user-a';
+  int target = -35;
+  int writes = 0;
+  bool off = false;
+  bool ignore = false;
+  bool expired = false;
+  bool redirect = false;
+
+  late final client = MockClient((request) async {
+    http.Response json(Object data) => http.Response(jsonEncode(data), 200);
+    final path = request.url.path;
+    if (path == '/v1/tokens') {
+      expect(request.method, 'POST');
+      expect(request.headers.containsKey('Authorization'), isFalse);
+      if (redirect) return http.Response('private response', 307);
+      return json({'access_token': 'fixture-token'});
+    }
+    expect(request.headers['Authorization'], 'Bearer fixture-token');
+    if (expired) return http.Response('private response', 401);
+    if (path == '/v1/users/me') {
+      return json({
+        'user': {
+          'devices': ['pod'],
+        },
+      });
+    }
+    if (path == '/v1/devices/pod') {
+      return json({
+        'result': {
+          'leftUserId': left,
+          'rightUserId': 'user-b',
+          'modelString': 'Pod Test',
+          'online': true,
+          'hasWater': true,
+        },
+      });
+    }
+    if (request.method == 'PUT') {
+      expect(path, '/v1/users/user-a/temperature');
+      writes++;
+      final data = jsonDecode(request.body);
+      if (!ignore) {
+        if (data['currentLevel'] != null) {
+          target = data['currentLevel'];
+        } else {
+          off = data['currentState']['type'] == 'off';
+        }
+      }
+      return http.Response('', 204);
+    }
+    return json({
+      'currentState': {'type': off ? 'off' : 'smart'},
+      'currentLevel': path.contains('user-b') ? 10 : target,
+      'currentDeviceLevel': -12,
+    });
+  });
+
+  Future<PodSession> start() async {
+    final api = EightApi(client);
+    await api.signIn('demo@example.com', 'test');
+    final session = PodSession(api, 1, await api.read(0));
+    addTearDown(session.dispose);
+    return session;
+  }
+}
+
+void main() {
+  test(
+    'reads tenths, verifies changes, and blocks a reassigned side',
+    () async {
+      final fake = FakePod();
+      final session = await fake.start();
+      expect(session.pod.sides.first.target, -3.5);
+      expect(session.pod.sides.first.current, -1.2);
+      await session.change(session.pod.sides.first, level: 4);
+      expect(fake.target, 40);
+      expect(session.pod.sides.first.target, 4);
+      await session.change(session.pod.sides.first, power: false);
+      expect(session.pod.sides.first.power, false);
+      fake.left = 'replacement';
+      await session.change(session.pod.sides.first, power: true);
+      expect(fake.writes, 2);
+      expect(session.canChange, false);
+    },
+  );
+  test('unconfirmed changes are never replayed and require refresh', () async {
+    final fake = FakePod()..ignore = true;
+    final session = await fake.start();
+    await session.change(session.pod.sides.first, level: 7);
+    expect(session.error, contains('unconfirmed'));
+    await session.change(session.pod.sides.first, level: 7);
+    expect(fake.writes, 1);
+    await session.refresh();
+    expect(session.canChange, true);
+    fake.expired = true;
+    await session.refresh();
+    expect(session.error, contains('Sign in again'));
+    expect(session.error, isNot(contains('private response')));
+    expect(session.canChange, false);
+  });
+  test('redirects fail without exposing the response', () async {
+    final fake = FakePod()..redirect = true;
+    final api = EightApi(fake.client);
+    addTearDown(api.close);
+    await expectLater(
+      api.signIn('a', 'b'),
+      throwsA(
+        isA<PodError>().having(
+          (e) => e.message,
+          'message',
+          equals('Eight Sleep returned HTTP 307.'),
+        ),
+      ),
+    );
+  });
+  testWidgets('live UI requires explicit apply and sign out returns to demo', (
+    tester,
+  ) async {
+    final fake = FakePod();
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 760);
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(SleepApp(clientFactory: () => fake.client));
+    Future<void> tap(String label) async {
+      await tester.ensureVisible(find.text(label));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+    }
+
+    await tap('Sign in to Eight Sleep');
+    await tester.enterText(find.byType(TextField).first, 'demo@example.com');
+    await tester.enterText(find.byType(TextField).last, 'test');
+    await tap('Sign in');
+    expect(find.text('Live'), findsOneWidget);
+    expect(find.text('-3.5'), findsOneWidget);
+    await tester.tap(find.byType(Slider));
+    await tester.pumpAndSettle();
+    expect(fake.writes, 0);
+    await tap('Apply to Pod');
+    expect(fake.writes, 1);
+    expect(fake.target, 0);
+    await tap('On');
+    await tap('Cancel');
+    expect(fake.writes, 1);
+    await tap('Sign out');
+    expect(find.text('Demo mode'), findsOneWidget);
+    expect(find.text('Pod Test'), findsNothing);
+  });
+}

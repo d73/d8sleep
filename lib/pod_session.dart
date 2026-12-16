@@ -1,0 +1,53 @@
+import 'dart:async';
+import 'package:flutter/foundation.dart';
+
+import 'eight_api.dart';
+
+/// Owns one signed-in session. A failed read leaves the last snapshot visible
+/// but disables writes until the user explicitly refreshes it.
+class PodSession extends ChangeNotifier {
+  PodSession(this._api, this.number, this._pod);
+  final EightApi _api;
+  final int number;
+  Pod _pod;
+  Pod get pod => _pod;
+  bool busy = false;
+  bool _disposed = false;
+  String? error;
+  DateTime checked = DateTime.now();
+  bool get canChange => !busy && error == null && pod.online != false;
+
+  Future<void> refresh() => _perform(() => _api.read(number - 1));
+
+  Future<void> change(Reading reading, {int? level, bool? power}) async {
+    if (!canChange || !pod.sides.contains(reading)) return;
+    await _perform(
+      () => _api.change(number - 1, pod, reading, level: level, power: power),
+    );
+  }
+
+  Future<void> _perform(Future<Pod> Function() action) async {
+    if (busy || _disposed) return;
+    busy = true;
+    notifyListeners();
+    try {
+      _pod = await action();
+      checked = DateTime.now();
+      error = null;
+    } on PodError catch (e) {
+      error = e.message;
+    } catch (_) {
+      error = 'Unable to verify Pod status. Refresh before continuing.';
+    } finally {
+      busy = false;
+      if (!_disposed) notifyListeners();
+    }
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _api.close();
+    super.dispose();
+  }
+}
