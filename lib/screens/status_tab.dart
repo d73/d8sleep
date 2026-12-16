@@ -1,6 +1,6 @@
 import 'package:material_ui/material_ui.dart';
-import 'pod_session.dart';
-import 'theme_helpers.dart';
+import '../services/pod_session.dart';
+import '../widgets/theme_helpers.dart';
 
 class StatusTab extends StatelessWidget {
   const StatusTab({super.key, required this.session});

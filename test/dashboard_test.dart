@@ -1,10 +1,10 @@
 import 'dart:io';
 import 'dart:convert';
-import 'package:d8sleep/history_store.dart';
+import 'package:d8sleep/services/history_store.dart';
 import 'package:d8sleep/models/night.dart';
 import 'package:d8sleep/models/pod.dart';
-import 'package:d8sleep/storage.dart';
-import 'package:d8sleep/side_settings.dart';
+import 'package:d8sleep/services/storage.dart';
+import 'package:d8sleep/models/side_settings.dart';
 
 import 'package:flutter_test/flutter_test.dart';
 

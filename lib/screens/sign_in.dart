@@ -1,11 +1,11 @@
-import 'login_store.dart';
-import 'history_store.dart';
-import 'storage.dart';
+import '../services/login_store.dart';
+import '../services/history_store.dart';
+import '../services/storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 
-import 'eight_api.dart';
-import 'pod_session.dart';
+import '../services/eight_api.dart';
+import '../services/pod_session.dart';
 
 const versionLabel = 'Version 0.14';
 

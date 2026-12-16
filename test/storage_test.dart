@@ -1,8 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:d8sleep/models/night.dart';
-import 'package:d8sleep/storage.dart';
-import 'package:d8sleep/login_store.dart';
+import 'package:d8sleep/services/storage.dart';
+import 'package:d8sleep/services/login_store.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 

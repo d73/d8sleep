@@ -1,9 +1,9 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
-import 'app_settings.dart';
+import '../services/app_settings.dart';
 import 'sign_in.dart';
-import 'storage.dart';
-import 'theme_helpers.dart';
+import '../services/storage.dart';
+import '../widgets/theme_helpers.dart';
 
 class SettingsTab extends StatelessWidget {
   const SettingsTab({

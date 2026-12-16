@@ -1,5 +1,5 @@
 import 'dart:io';
-import 'package:d8sleep/app_settings.dart';
+import 'package:d8sleep/services/app_settings.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart' show ThemeMode;
 

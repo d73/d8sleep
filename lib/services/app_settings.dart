@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:material_ui/material_ui.dart';
-import 'session_charts.dart';
+import '../widgets/session_charts.dart';
 
 const accents = {
   'Blue': Color(0xff3974b8),
