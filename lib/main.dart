@@ -1,7 +1,5 @@
 import 'login_store.dart';
-import 'dart:io';
 import 'app_settings.dart';
-import 'history.dart';
 import 'sessions.dart';
 import 'dart:async';
 import 'package:http/http.dart' as http;
@@ -13,6 +11,7 @@ import 'dashboard_chrome.dart';
 import 'pod_header.dart';
 import 'settings_tab.dart';
 import 'status_tab.dart';
+import 'storage.dart';
 import 'theme_helpers.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -20,8 +19,7 @@ import 'side_settings.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await initializeFolder();
-  runApp(const SleepApp());
+  runApp(SleepApp(storage: await Storage.open()));
 }
 
 class SleepApp extends StatefulWidget {
@@ -30,8 +28,10 @@ class SleepApp extends StatefulWidget {
     this.clientFactory,
     this.loginStore,
     this.settings,
+    this.storage = Storage.none,
   });
   final LoginStore? loginStore;
+  final Storage storage;
   final AppSettings? settings;
   final http.Client Function()? clientFactory;
   @override
@@ -39,10 +39,8 @@ class SleepApp extends StatefulWidget {
 }
 
 class _SleepAppState extends State<SleepApp> {
-  late final settings = widget.settings ?? AppSettings(settingsFile());
-
-  static File? settingsFile() =>
-      appFolder == null ? null : File('${appFolder!.path}/config.jsonc');
+  late final settings =
+      widget.settings ?? AppSettings(widget.storage.configFile);
 
   @override
   void dispose() {
@@ -91,6 +89,7 @@ class _SleepAppState extends State<SleepApp> {
           loginStore: widget.loginStore,
           clientFactory: widget.clientFactory,
           settings: settings,
+          storage: widget.storage,
         ),
       ),
     );
@@ -105,8 +104,10 @@ class Dashboard extends StatefulWidget {
     super.key,
     this.clientFactory,
     required this.settings,
+    required this.storage,
   });
   final AppSettings settings;
+  final Storage storage;
   @override
   State<Dashboard> createState() => _DashboardState();
 }
@@ -116,7 +117,7 @@ class _DashboardState extends State<Dashboard> {
   int tab = 0;
   Timer? idleTimer;
   late bool idleSignedOut = settings.idleLocked;
-  late final store = widget.loginStore ?? LoginStore(appFolder);
+  late final store = widget.loginStore ?? LoginStore(widget.storage.folder);
   bool restore = true;
   bool signingOut = false;
   AppSettings get settings => widget.settings;
@@ -297,6 +298,7 @@ class _DashboardState extends State<Dashboard> {
       return SignInPage(
         store: store,
         restore: restore,
+        storage: widget.storage,
         idleSignedOut: idleSignedOut,
         stay: settings.stayLoggedIn,
         onStay: settings.setStayLoggedIn,
@@ -463,6 +465,7 @@ class _DashboardState extends State<Dashboard> {
                                                       ),
                                                       _ => SettingsTab(
                                                         settings: settings,
+                                                        storage: widget.storage,
                                                         busy: s.busy,
                                                         onSignOut: signOut,
                                                         customIdle: customIdle,

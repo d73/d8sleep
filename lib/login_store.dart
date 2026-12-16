@@ -1,61 +1,9 @@
 import 'dart:convert';
-import 'history.dart';
-import 'package:crypto/crypto.dart';
 import 'dart:io';
 import 'package:flutter/services.dart';
+import 'storage.dart';
 
 typedef SavedLogin = ({String refresh, String device});
-
-const _channel = MethodChannel('d8sleep/session');
-
-Future<bool> _writable(Directory root) async {
-  try {
-    for (final dir in [root, Directory('${root.path}/data')]) {
-      await dir.create(recursive: true);
-      final probe = await dir.createTemp('.d8sleep-');
-      await probe.delete();
-    }
-    return true;
-  } on FileSystemException {
-    return false;
-  }
-}
-
-Future<void> selectStorage(
-  Directory install,
-  Directory? local, {
-  Future<bool> Function(Directory) writable = _writable,
-}) async {
-  appFolder = install;
-  portableSource = null;
-  storageNotice = null;
-  if (await writable(install)) return;
-  if (local != null) {
-    final id = sha256
-        .convert(utf8.encode(install.absolute.path.toLowerCase()))
-        .toString()
-        .substring(0, 16);
-    final fallback = Directory('${local.path}/installs/$id');
-    if (await writable(fallback)) {
-      portableSource = install;
-      appFolder = fallback;
-      storageNotice =
-          'Read-only installation. Settings and login are stored in ${fallback.path}.';
-      return;
-    }
-  }
-  storageNotice =
-      'Storage is read-only. Login and settings changes may not persist.';
-}
-
-Future<void> initializeFolder() async {
-  if (Platform.isWindows) {
-    await selectStorage(File(Platform.resolvedExecutable).parent, localFolder);
-  } else if (Platform.isAndroid || Platform.isIOS) {
-    final path = await _channel.invokeMethod<String>('folder');
-    if (path != null) appFolder = Directory(path);
-  }
-}
 
 class LoginStore {
   LoginStore(this.folder, {DateTime Function()? clock})
@@ -73,7 +21,7 @@ class LoginStore {
     expired = false;
     _lastSignIn = null;
     if (folder == null || !await _file.exists()) return null;
-    final bytes = await _channel.invokeMethod<Uint8List>(
+    final bytes = await sessionChannel.invokeMethod<Uint8List>(
       'open',
       await _file.readAsBytes(),
     );
@@ -110,27 +58,28 @@ class LoginStore {
     return next;
   }
 
-  Future<void> save(SavedLogin login, {bool rotation = false}) =>
-      _serialize(() async {
-        if (folder == null) throw StateError('No secure storage');
-        final last = rotation ? _lastSignIn : _clock().toUtc();
-        if (last == null) return;
-        final data = utf8.encode(
-          jsonEncode({
-            'refresh': login.refresh,
-            'device': login.device,
-            'lastSignInUtc': last.toIso8601String(),
-          }),
-        );
-        final bytes = await _channel.invokeMethod<Uint8List>('seal', data);
-        if (bytes == null || bytes.isEmpty) throw const FormatException();
-        await _file.parent.create(recursive: true);
-        final temp = File('${_file.path}.tmp');
-        await temp.writeAsBytes(bytes, flush: true);
-        await temp.rename(_file.path);
-        _lastSignIn = last;
-        expired = false;
-      });
+  Future<void> save(SavedLogin login, {bool rotation = false}) => _serialize(
+    () async {
+      if (folder == null) throw StateError('No secure storage');
+      final last = rotation ? _lastSignIn : _clock().toUtc();
+      if (last == null) return;
+      final data = utf8.encode(
+        jsonEncode({
+          'refresh': login.refresh,
+          'device': login.device,
+          'lastSignInUtc': last.toIso8601String(),
+        }),
+      );
+      final bytes = await sessionChannel.invokeMethod<Uint8List>('seal', data);
+      if (bytes == null || bytes.isEmpty) throw const FormatException();
+      await _file.parent.create(recursive: true);
+      final temp = File('${_file.path}.tmp');
+      await temp.writeAsBytes(bytes, flush: true);
+      await temp.rename(_file.path);
+      _lastSignIn = last;
+      expired = false;
+    },
+  );
 
   Future<void> clear() => _serialize(_removeFiles);
   Future<void> _removeFiles() async {

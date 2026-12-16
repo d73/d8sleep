@@ -1,4 +1,5 @@
 import 'package:d8sleep/history.dart';
+import 'package:d8sleep/storage.dart';
 import 'dart:io';
 import 'package:d8sleep/eight_api.dart';
 import 'package:http/http.dart' as http;
@@ -32,7 +33,7 @@ Future<void> main(List<String> args) async {
     for (var i = 0; i < count; i++) {
       final pod = await api.read(i);
       for (final s in pod.sides) {
-        final archive = await s.archive();
+        final archive = await s.archive(Storage.none);
         if (args.contains('--sessions')) {
           final recent = await api.intervals(s);
           final combined = combineNights(archive, recent);

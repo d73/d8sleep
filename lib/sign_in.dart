@@ -1,5 +1,5 @@
 import 'login_store.dart';
-import 'history.dart' show storageNotice;
+import 'storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 
@@ -14,6 +14,7 @@ class SignInPage extends StatefulWidget {
     required this.clientFactory,
     required this.store,
     required this.restore,
+    required this.storage,
     required this.stay,
     required this.idleSignedOut,
     required this.onStay,
@@ -21,6 +22,7 @@ class SignInPage extends StatefulWidget {
   });
   final http.Client Function()? clientFactory;
   final LoginStore store;
+  final Storage storage;
   final bool restore, stay;
   final bool idleSignedOut;
   final ValueChanged<bool> onStay;
@@ -91,7 +93,9 @@ class _SignInPageState extends State<SignInPage> {
       await firstFrame;
       if (!mounted) return;
       transferred = true;
-      widget.onConnected(PodSession(api, index + 1, pod));
+      widget.onConnected(
+        PodSession(api, index + 1, pod, storage: widget.storage),
+      );
     } catch (e) {
       error = e is PodError
           ? e.message
@@ -182,7 +186,9 @@ class _SignInPageState extends State<SignInPage> {
       }
       if (!mounted) return;
       transferred = true;
-      widget.onConnected(PodSession(api, index + 1, pod));
+      widget.onConnected(
+        PodSession(api, index + 1, pod, storage: widget.storage),
+      );
     } on PodError catch (e) {
       error = e.message;
     } catch (_) {
@@ -235,8 +241,8 @@ class _SignInPageState extends State<SignInPage> {
                       mainAxisSize: MainAxisSize.min,
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        if (storageNotice != null)
-                          SelectableText(storageNotice!),
+                        if (widget.storage.notice != null)
+                          SelectableText(widget.storage.notice!),
                         if (widget.idleSignedOut)
                           const Text(
                             'Signed out after inactivity. Please sign in again.',

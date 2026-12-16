@@ -1,4 +1,5 @@
 import 'history.dart';
+import 'storage.dart';
 import 'dart:io';
 import 'dart:async';
 import 'dart:convert';
@@ -32,16 +33,10 @@ class Reading {
   final String? mode;
   final num? target, current;
   String get historyKey => archiveKey(_user, name);
-  Future<List<Night>> archive({HistoryWarning? warn}) async {
+  Future<List<Night>> archive(Storage storage, {HistoryWarning? warn}) async {
     final user = Uri.decodeComponent(_user);
-    final folders = [
-      if (localFolder case final Directory legacy)
-        Directory('${legacy.path}/sessions'),
-      for (final root in [portableSource, appFolder].whereType<Directory>())
-        Directory('${root.path}/data'),
-    ];
     var nights = <Night>[];
-    for (final folder in folders) {
+    for (final folder in storage.historyFolders) {
       try {
         final records = await archivedNights(
           folder,

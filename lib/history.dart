@@ -4,22 +4,7 @@ import 'package:crypto/crypto.dart';
 
 typedef RecordMap = Map<String, dynamic>;
 
-Directory? appFolder;
-Directory? portableSource;
-String? storageNotice;
-
 typedef HistoryWarning = void Function(String message);
-
-Directory? get localFolder {
-  final base = Platform.environment['LOCALAPPDATA'];
-  if (Platform.environment.containsKey('FLUTTER_TEST') ||
-      !Platform.isWindows ||
-      base == null ||
-      base.isEmpty) {
-    return null;
-  }
-  return Directory('$base/d8sleep');
-}
 
 class Night {
   Night(this.interval, this.start, this.score);
