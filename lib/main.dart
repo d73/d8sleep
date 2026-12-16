@@ -1,3 +1,4 @@
+import 'session_charts.dart';
 import 'login_store.dart';
 import 'dart:convert';
 import 'dart:io';
@@ -100,6 +101,10 @@ class _DashboardState extends State<Dashboard> {
   Timer? idleTimer;
   late final store = widget.loginStore ?? LoginStore(appFolder);
   bool stay = true;
+  bool showCharts = true;
+  bool confirmPower = true;
+  bool confirmTemperature = true;
+  final chartPrefs = ChartPrefs();
   bool restore = true;
   bool signingOut = false;
   File? get settingsFile =>
@@ -119,6 +124,10 @@ class _DashboardState extends State<Dashboard> {
       final prefs = decodeConfig(source.readAsStringSync());
       if (prefs is! Map) return;
       stay = prefs['stayLoggedIn'] != false;
+      confirmPower = prefs['confirmPower'] != false;
+      confirmTemperature = prefs['confirmTemperature'] != false;
+      showCharts = prefs['showSessionCharts'] != false;
+      chartPrefs.load(prefs['charts']);
       if (!identical(source, file)) {
         file.writeAsStringSync(jsonEncode(prefs));
       }
@@ -146,6 +155,10 @@ class _DashboardState extends State<Dashboard> {
       file.writeAsStringSync(
         const JsonEncoder.withIndent('  ').convert({
           'stayLoggedIn': stay,
+          'showSessionCharts': showCharts,
+          'confirmPower': confirmPower,
+          'confirmTemperature': confirmTemperature,
+          'charts': chartPrefs.toJson(),
           'color': accents.keys.firstWhere(
             (key) => accents[key] == (accent ?? colors.primary),
             orElse: () => 'Blue',
@@ -268,13 +281,17 @@ class _DashboardState extends State<Dashboard> {
     final s = session!;
     final r = reading;
     final next = !side.enabled;
+    if (!confirmPower) {
+      await s.change(r, power: next);
+      return;
+    }
     confirming = true;
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text('Turn ${r.name} ${next ? "on" : "off"}?'),
         content: Text(
-          'This changes Pod ${s.number} (${s.pod.model}).${next ? " Smart mode will start." : ""}',
+          'This changes ${s.pod.name}.${next ? " Smart mode will start." : ""}',
         ),
         actions: [
           TextButton(
@@ -300,9 +317,9 @@ class _DashboardState extends State<Dashboard> {
         if (s.busy) const LinearProgressIndicator(),
         if (s.error != null)
           Text(s.error!, style: TextStyle(color: colors.error)),
-        if (pending != null) ...[
+        if (pending != null && confirmTemperature) ...[
           Text(
-            'Pod ${s.number} · ${names[selected]} · Set target to ${signed(pending!)}?',
+            '${s.pod.name} · ${names[selected]} · Set target to ${signed(pending!)}?',
           ),
           Wrap(
             children: [
@@ -328,12 +345,12 @@ class _DashboardState extends State<Dashboard> {
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               Text(
-                'Pod ${s.number} · $last',
+                'Last updated at $last',
                 style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
               ),
               IconButton(
                 tooltip: 'Refresh Pod',
-                onPressed: s.busy ? null : s.refresh,
+                onPressed: s.busy || pending != null ? null : s.refresh,
                 icon: const Icon(Icons.refresh),
               ),
               TextButton(
@@ -370,12 +387,7 @@ class _DashboardState extends State<Dashboard> {
         onConnected: connected,
       );
     }
-    final labels = [
-      '${s.pod.model} Controls',
-      'Status',
-      'Sessions',
-      'Settings',
-    ];
+    final labels = ['${s.pod.name} Controls', 'Status', 'Sessions', 'Settings'];
     return Listener(
       onPointerDown: (_) => activity(),
       onPointerSignal: (_) => activity(),
@@ -418,8 +430,8 @@ class _DashboardState extends State<Dashboard> {
                                     SizedBox(
                                       width: compact
                                           ? (c.maxWidth - 4) / 2
-                                          : (c.maxWidth - 12) *
-                                                (i == 0 ? 0.37 : 0.21),
+                                          : (c.maxWidth - 12) / 4,
+                                      height: compact ? 64 : 60,
                                       child: Semantics(
                                         selected: tab == i,
                                         child: TextButton(
@@ -445,6 +457,8 @@ class _DashboardState extends State<Dashboard> {
                                           }),
                                           child: Text(
                                             labels[i],
+                                            maxLines: 2,
+                                            overflow: TextOverflow.ellipsis,
                                             textAlign: TextAlign.center,
                                           ),
                                         ),
@@ -457,7 +471,7 @@ class _DashboardState extends State<Dashboard> {
                           const SizedBox(height: 12),
                           ConstrainedBox(
                             constraints: BoxConstraints(
-                              maxWidth: tab == 2 ? 640 : 480,
+                              minWidth: double.infinity,
                             ),
                             child: box(
                               Padding(
@@ -471,15 +485,20 @@ class _DashboardState extends State<Dashboard> {
                                   children: [
                                     if (tab == 0) header(),
                                     if (tab == 0) const SizedBox(height: 16),
-                                    if (tab != 3 && names.length > 1)
+                                    if ((tab == 0 || tab == 2) &&
+                                        names.length > 1)
                                       sideSelector(),
-                                    if (tab != 0) const SizedBox(height: 14),
+                                    if (tab == 2) const SizedBox(height: 14),
                                     switch (tab) {
                                       0 => controls(),
                                       1 => statusTab(),
                                       2 => SessionsTab(
                                         key: ValueKey(reading.historyKey),
                                         session: s,
+                                        charts: showCharts,
+                                        prefs: chartPrefs,
+                                        savePrefs: () => saveSettings(),
+                                        fahrenheit: unit != "°C",
                                         reading: reading,
                                       ),
                                       _ => preferences(),
@@ -517,6 +536,19 @@ class _DashboardState extends State<Dashboard> {
           side: side,
           current: current,
           unit: unit,
+          onFinish: confirmTemperature
+              ? null
+              : (n) {
+                  if (!mounted ||
+                      tab != 0 ||
+                      session == null ||
+                      !writable ||
+                      pending == null) {
+                    return;
+                  }
+                  setState(() => pending = null);
+                  if (n != reading.target) session!.change(reading, level: n);
+                },
           onChange: !writable
               ? null
               : (n) {
@@ -537,7 +569,7 @@ class _DashboardState extends State<Dashboard> {
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             Text(
-              session?.pod.model ?? 'Pod',
+              session!.pod.name,
               style: TextStyle(
                 fontSize: 20,
                 fontWeight: FontWeight.bold,
@@ -664,7 +696,7 @@ class _DashboardState extends State<Dashboard> {
         ),
       ],
     ),
-    child: content,
+    child: Material(type: MaterialType.transparency, child: content),
   );
 
   static const idleOptions = {
@@ -689,6 +721,21 @@ class _DashboardState extends State<Dashboard> {
     },
   );
   Widget preferences() {
+    Widget toggle(String label, bool value, ValueChanged<bool> setValue) =>
+        SwitchListTile(
+          key: ValueKey(label),
+          contentPadding: EdgeInsets.zero,
+          title: Text(
+            label,
+            style: TextStyle(fontSize: 13, color: colors.onSurfaceVariant),
+          ),
+          value: value,
+          activeTrackColor: colors.primary,
+          onChanged: (v) {
+            setState(() => setValue(v));
+            saveSettings();
+          },
+        );
     Widget row(String label, Widget options) => Padding(
       padding: const EdgeInsets.symmetric(vertical: 6),
       child: SizedBox(
@@ -803,6 +850,17 @@ class _DashboardState extends State<Dashboard> {
               saveSettings(light: v == 'Day');
             }),
           ),
+          toggle('Session charts', showCharts, (v) => showCharts = v),
+          toggle(
+            'Confirm before turning Pod on or off',
+            confirmPower,
+            (v) => confirmPower = v,
+          ),
+          toggle(
+            'Confirm temperature changes',
+            confirmTemperature,
+            (v) => confirmTemperature = v,
+          ),
           row('Sign out when idle', idleChoice()),
           if (customIdle || !idleOptions.containsKey(idle))
             TextFormField(
@@ -829,49 +887,108 @@ class _DashboardState extends State<Dashboard> {
   }
 
   Widget statusTab() {
-    Widget tile(String label, String value) => Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(14),
-      margin: const EdgeInsets.only(top: 10),
-      decoration: BoxDecoration(
-        color: colors.surfaceContainer,
-        borderRadius: BorderRadius.circular(16),
-      ),
-      child: Wrap(
-        alignment: WrapAlignment.spaceBetween,
-        spacing: 12,
-        crossAxisAlignment: WrapCrossAlignment.center,
+    final pod = session!.pod;
+    final info = pod.details;
+    String when(DateTime t) {
+      final local = t.toLocal();
+      return '${MaterialLocalizations.of(context).formatCompactDate(local)} · ${TimeOfDay.fromDateTime(local).format(context)}';
+    }
 
-        children: [
-          Text(
-            label,
-            style: TextStyle(color: colors.onSurfaceVariant, fontSize: 12),
-          ),
+    String? stamp(String key) {
+      final t = DateTime.tryParse(info[key]?.toString() ?? '');
+      return t == null ? null : when(t);
+    }
 
-          Text(
-            value,
-            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w500),
-          ),
-        ],
-      ),
-    );
+    String? flag(dynamic v, [String yes = 'Yes', String no = 'No']) =>
+        v is bool ? (v ? yes : no) : null;
+    Widget section(String heading, Map<String, String?> values) {
+      final rows = values.entries
+          .where((e) => e.value != null && e.value!.isNotEmpty)
+          .toList();
+      if (rows.isEmpty) return const SizedBox.shrink();
+      return Container(
+        margin: const EdgeInsets.only(top: 12),
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: colors.surfaceContainer,
+          borderRadius: BorderRadius.circular(16),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              heading,
+              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 16),
+            ),
+            const SizedBox(height: 10),
+            LayoutBuilder(
+              builder: (context, c) {
+                final columns =
+                    c.maxWidth >= 420 &&
+                        MediaQuery.textScalerOf(context).scale(14) <= 18
+                    ? 2
+                    : 1;
+                return Wrap(
+                  spacing: 14,
+                  runSpacing: 12,
+                  children: [
+                    for (final row in rows)
+                      SizedBox(
+                        width: (c.maxWidth - (columns - 1) * 14) / columns,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              row.key,
+                              style: TextStyle(
+                                color: colors.onSurfaceVariant,
+                                fontSize: 12,
+                              ),
+                            ),
+                            Text(
+                              row.value!,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w500,
+                                fontSize: 15,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                );
+              },
+            ),
+          ],
+        ),
+      );
+    }
+
     return Column(
       children: [
-        tile('Device', session!.pod.model),
-        tile('Connection', connection),
-        tile('Water', switch (session!.pod.water) {
-          true => 'Water present',
-          false => 'Low or absent',
-          null => 'Unknown',
+        section('Pod hardware', {
+          'Model': pod.model,
+          'Bed size': info['bedSize']?.toString(),
+          'Water':
+              flag(pod.water, 'Water present', 'Low or absent') ?? 'Unknown',
+          'Temperature control': flag(
+            info['isTemperatureAvailable'],
+            'Available',
+            'Unavailable',
+          ),
+          'Priming': flag(info['priming'], 'In progress', 'Not running'),
+          'Needs priming': flag(info['needsPriming']),
+          'Last primed': stamp('lastPrime'),
         }),
-        tile('Mode', reading.mode ?? 'Unknown'),
-        tile('Power', switch (reading.power) {
-          true => 'On',
-          false => 'Off',
-          null => 'Unknown',
+        section('Connectivity & firmware', {
+          'Connection': session!.error != null
+              ? 'Stale'
+              : flag(pod.online, 'Online', 'Offline') ?? 'Unknown',
+          'Last heard': stamp('lastHeard'),
+          'Firmware': info['firmwareVersion']?.toString(),
+          'Firmware updating': flag(info['firmwareUpdating']),
+          'Pod time zone': info['timezone']?.toString(),
         }),
-        tile('Target', reading.target == null ? '—' : signed(reading.target!)),
-        tile('Current', current == null ? '—' : signed(current!)),
       ],
     );
   }

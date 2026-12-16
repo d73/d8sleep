@@ -1,4 +1,3 @@
-import 'login_store.dart';
 import 'history.dart';
 import 'dart:io';
 import 'dart:async';
@@ -69,7 +68,18 @@ class Reading {
 }
 
 class Pod {
-  const Pod(this._id, this.model, this.sides, this.online, this.water);
+  const Pod(
+    this._id,
+    this.model,
+    this.sides,
+    this.online,
+    this.water, {
+    this.label,
+    this.details = const {},
+  });
+  final String? label;
+  String get name => label ?? model;
+  final Json details;
   final String _id, model;
   final List<Reading> sides;
   final bool? online, water;
@@ -200,7 +210,7 @@ class EightApi {
     final device = _devices[index];
     final data = (await _request(
       'GET',
-      '$_client/devices/$device?filter=leftUserId,rightUserId,awaySides,modelString,online,hasWater',
+      '$_client/devices/$device?filter=leftUserId,rightUserId,awaySides,modelString,online,hasWater,needsPriming,priming,lastPrime,lastHeard,firmwareVersion,firmwareUpdating,isTemperatureAvailable,bedSize,timezone,name,deviceName,podName',
     ))['result'];
     if (data is! Json) throw _invalid;
     final owners = <String, String>{};
@@ -247,6 +257,25 @@ class EightApi {
       List.unmodifiable(sides),
       data['online'] is bool ? data['online'] : null,
       data['hasWater'] is bool ? data['hasWater'] : null,
+      label: [data['podName'], data['deviceName'], data['name']]
+          .whereType<String>()
+          .map((s) => s.trim())
+          .where((s) => s.isNotEmpty)
+          .firstOrNull,
+      details: Map.unmodifiable({
+        for (final key in const [
+          'needsPriming',
+          'priming',
+          'lastPrime',
+          'lastHeard',
+          'firmwareVersion',
+          'firmwareUpdating',
+          'isTemperatureAvailable',
+          'bedSize',
+          'timezone',
+        ])
+          if (data[key] is String || data[key] is bool) key: data[key],
+      }),
     );
   }
 

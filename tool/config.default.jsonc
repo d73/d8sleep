@@ -1,5 +1,8 @@
 {
   "stayLoggedIn": true,
+  "showSessionCharts": true,
+  "confirmPower": true,
+  "confirmTemperature": true,
   "color": "Blue",
   "unit": "Off",
   "day": false,

@@ -2,10 +2,22 @@ import 'package:material_ui/material_ui.dart';
 
 import 'eight_api.dart';
 import 'history.dart';
+import 'session_charts.dart';
 import 'pod_session.dart';
 
 class SessionsTab extends StatefulWidget {
-  const SessionsTab({super.key, required this.session, required this.reading});
+  const SessionsTab({
+    super.key,
+    required this.session,
+    required this.reading,
+    required this.prefs,
+    required this.charts,
+    required this.fahrenheit,
+    required this.savePrefs,
+  });
+  final ChartPrefs prefs;
+  final bool charts, fahrenheit;
+  final VoidCallback savePrefs;
   final PodSession session;
   final Reading reading;
 
@@ -113,12 +125,13 @@ class _SessionsTabState extends State<SessionsTab> {
 
   Widget summary(Night night) {
     final scheme = Theme.of(context).colorScheme;
-    final stages = [
-      ('Deep', night.duration('deepDuration'), const Color(0xff5c6bc0)),
-      ('REM', night.duration('remDuration'), const Color(0xffba68c8)),
-      ('Light', night.duration('lightDuration'), const Color(0xff4fc3f7)),
-      ('Awake', night.duration('awakeDuration'), const Color(0xffffb74d)),
+    final prefs = widget.prefs;
+    final series = [
+      for (final k in prefs.order) Series.read(night, k, widget.fahrenheit),
     ];
+    final lines = series
+        .where((s) => prefs.active.contains(s.key) && s.points.isNotEmpty)
+        .toList();
     final score = night.score;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -138,29 +151,32 @@ class _SessionsTabState extends State<SessionsTab> {
                 runSpacing: 10,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  Semantics(
-                    label: 'Sleep score',
-                    child: SizedBox.square(
-                      dimension: 66,
-                      child: Stack(
-                        alignment: Alignment.center,
-                        children: [
-                          Positioned.fill(
-                            child: CircularProgressIndicator(
-                              value: ((score ?? 0) / 100).clamp(0.0, 1.0),
-                              backgroundColor: scheme.outline,
-                              color: scheme.primary,
-                              strokeWidth: 6,
+                  if (!widget.charts)
+                    Text('Sleep score ${score?.round() ?? "—"}')
+                  else
+                    Semantics(
+                      label: 'Sleep score',
+                      child: SizedBox.square(
+                        dimension: 66,
+                        child: Stack(
+                          alignment: Alignment.center,
+                          children: [
+                            Positioned.fill(
+                              child: CircularProgressIndicator(
+                                value: ((score ?? 0) / 100).clamp(0.0, 1.0),
+                                backgroundColor: scheme.outline,
+                                color: scheme.primary,
+                                strokeWidth: 6,
+                              ),
                             ),
-                          ),
-                          Text(
-                            score?.round().toString() ?? '—',
-                            style: Theme.of(context).textTheme.titleLarge,
-                          ),
-                        ],
+                            Text(
+                              score?.round().toString() ?? '—',
+                              style: Theme.of(context).textTheme.titleLarge,
+                            ),
+                          ],
+                        ),
                       ),
                     ),
-                  ),
                   Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -177,76 +193,222 @@ class _SessionsTabState extends State<SessionsTab> {
                   ),
                 ],
               ),
-              if (stages.any((s) => (s.$2 ?? 0) > 0)) ...[
-                const SizedBox(height: 20),
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(6),
-                  child: Row(
-                    children: [
-                      for (final s in stages)
-                        if ((s.$2 ?? 0) > 0)
-                          Expanded(
-                            flex: s.$2!.ceil(),
-                            child: Container(height: 10, color: s.$3),
-                          ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 12),
-                Wrap(
-                  spacing: 14,
-                  runSpacing: 8,
-                  children: [
-                    for (final s in stages)
-                      if (s.$2 != null)
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(Icons.circle, color: s.$3, size: 9),
-                            const SizedBox(width: 5),
-                            Text('${s.$1} ${duration(s.$2)}'),
-                          ],
-                        ),
-                  ],
-                ),
-              ],
+              stageSummary(night),
             ],
           ),
         ),
+        if (widget.charts) ...[
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Session over time',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+              ),
+              IconButton(
+                tooltip: 'Chart colors and order',
+                onPressed: () => setState(() => editing = !editing),
+                icon: Icon(editing ? Icons.close : Icons.tune),
+              ),
+            ],
+          ),
+          if (editing) palette(),
+          Wrap(
+            spacing: 6,
+            children: [
+              for (final s in series)
+                FilterChip(
+                  avatar: Icon(
+                    Icons.circle,
+                    size: 12,
+                    color: prefs.color(s.key),
+                  ),
+                  label: Text(metrics[s.key]!.$1),
+                  showCheckmark: false,
+                  selected: prefs.active.contains(s.key),
+                  onSelected: (value) => change(
+                    () => value
+                        ? prefs.active.add(s.key)
+                        : prefs.active.remove(s.key),
+                  ),
+                ),
+            ],
+          ),
+          if (lines.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 16),
+              child: Text(
+                prefs.active.isEmpty
+                    ? 'Choose an indicator above.'
+                    : 'No samples for the selected indicators in this session.',
+              ),
+            )
+          else
+            Timeline(
+              key: ValueKey((night, lines.map((s) => s.key).join())),
+              series: lines,
+              prefs: prefs,
+            ),
+          const SizedBox(height: 20),
+        ],
         Text(
           'Nightly average · min–max',
           style: Theme.of(context).textTheme.titleSmall,
         ),
-        for (final metric in const [
-          ('heartRate', 'Heart rate', 'bpm'),
-          ('hrv', 'HRV', 'ms'),
-          ('respiratoryRate', 'Breathing', '/min'),
-          ('tempBedC', 'Bed', '°C'),
-          ('tempRoomC', 'Room', '°C'),
-        ])
-          metricRow(night, metric),
+        if (series.every((s) => s.points.isEmpty))
+          const Text('No readings for this session.'),
+        for (final s in series)
+          if (s.points.isNotEmpty) metricRow(s),
       ],
     );
   }
 
-  Widget metricRow(Night night, (String, String, String) metric) {
-    var samples = night.values(metric.$1);
-    if (metric.$1 == 'respiratoryRate') {
-      final hourly = night.values('nemeanRespiratoryRate');
-      if (hourly.length > samples.length) samples = hourly;
+  bool editing = false;
+  void change(VoidCallback action) {
+    setState(action);
+    widget.savePrefs();
+  }
+
+  Widget palette() {
+    final prefs = widget.prefs;
+    final order = prefs.order;
+    Widget move(int i, int delta) => IconButton(
+      tooltip: delta < 0 ? 'Move up' : 'Move down',
+      icon: Icon(
+        delta < 0 ? Icons.arrow_upward : Icons.arrow_downward,
+        size: 17,
+      ),
+      onPressed: i + delta < 0 || i + delta >= order.length
+          ? null
+          : () => change(() {
+              final item = order.removeAt(i);
+              order.insert(i + delta, item);
+            }),
+    );
+    return Column(
+      children: [
+        for (final k in [...order, ...stages.keys])
+          Row(
+            children: [
+              PopupMenuButton<int>(
+                tooltip: 'Choose color',
+                icon: Icon(Icons.circle, color: prefs.color(k)),
+                onSelected: (color) => change(() => prefs.colors[k] = color),
+                itemBuilder: (_) => [
+                  for (final color in {
+                    ...defaults.values,
+                    0xff81c784,
+                    0xffec407a,
+                    0xff26c6da,
+                  })
+                    PopupMenuItem(
+                      value: color,
+                      height: 34,
+                      child: Container(height: 20, color: Color(color)),
+                    ),
+                ],
+              ),
+              Expanded(child: Text(metrics[k]?.$1 ?? stages[k]!)),
+              if (order.contains(k)) ...[
+                move(order.indexOf(k), -1),
+                move(order.indexOf(k), 1),
+              ],
+            ],
+          ),
+        TextButton(
+          onPressed: () => change(() => prefs.load(ChartPrefs().toJson())),
+          child: const Text('Reset chart defaults'),
+        ),
+      ],
+    );
+  }
+
+  Widget stageSummary(Night night) {
+    final prefs = widget.prefs;
+    final raw = night.interval['stages'];
+    final blocks = <(String, num)>[];
+    final totals = <String, num>{};
+    if (raw is List) {
+      for (final b in raw) {
+        if (b is! Map) continue;
+        final key = b['stage'], seconds = b['duration'];
+        if (key is! String ||
+            seconds is! num ||
+            !seconds.isFinite ||
+            seconds <= 0) {
+          continue;
+        }
+        blocks.add((key, seconds));
+        if (stages.containsKey(key)) totals[key] = (totals[key] ?? 0) + seconds;
+      }
     }
-    if (samples.isEmpty) return const SizedBox.shrink();
-    samples.sort();
-    final average = samples.fold<double>(0, (v, n) => v + n) / samples.length;
+    if (totals.isEmpty) {
+      for (final key in stages.keys) {
+        final seconds = night.duration('${key}Duration');
+        if (seconds != null && seconds > 0) totals[key] = seconds;
+      }
+    }
+    final total = totals.values.fold<num>(0, (a, b) => a + b);
+    if (total == 0) return const Text('No sleep stages for this night.');
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (widget.charts && blocks.isNotEmpty) ...[
+          const SizedBox(height: 18),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(6),
+            child: Row(
+              key: const ValueKey('sleep-stages'),
+              children: [
+                for (final b in blocks)
+                  Expanded(
+                    flex: b.$2.ceil(),
+                    child: Container(height: 16, color: prefs.color(b.$1)),
+                  ),
+              ],
+            ),
+          ),
+        ],
+        const SizedBox(height: 12),
+        Wrap(
+          spacing: 14,
+          runSpacing: 8,
+          children: [
+            for (final k in stages.keys)
+              if (totals.containsKey(k))
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (widget.charts) ...[
+                      Icon(Icons.circle, color: prefs.color(k), size: 9),
+                      const SizedBox(width: 5),
+                    ],
+                    Flexible(
+                      child: Text(
+                        '${stages[k]} ${duration(totals[k])} · ${(totals[k]! * 100 / total).round()}%',
+                      ),
+                    ),
+                  ],
+                ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget metricRow(Series s) {
+    final average =
+        s.points.fold<double>(0, (sum, p) => sum + p.value) / s.points.length;
     return Padding(
       padding: const EdgeInsets.only(top: 10),
       child: Wrap(
         alignment: WrapAlignment.spaceBetween,
         spacing: 10,
         children: [
-          Text(metric.$2),
+          Text(metrics[s.key]!.$1),
           Text(
-            '${average.toStringAsFixed(1)} ${metric.$3}   ${samples.first.toStringAsFixed(1)}–${samples.last.toStringAsFixed(1)}',
+            '${average.toStringAsFixed(1)} ${s.unit}   ${s.low.toStringAsFixed(1)}–${s.high.toStringAsFixed(1)}',
           ),
         ],
       ),

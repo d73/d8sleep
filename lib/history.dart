@@ -4,6 +4,8 @@ import 'package:crypto/crypto.dart';
 
 typedef RecordMap = Map<String, dynamic>;
 
+Directory? appFolder;
+
 Directory? get localFolder {
   final base = Platform.environment['LOCALAPPDATA'];
   if (Platform.environment.containsKey('FLUTTER_TEST') ||
@@ -36,17 +38,6 @@ class Night {
     final summary = interval['stageSummary'];
     final value = summary is RecordMap ? summary[key] : null;
     return value is num && value >= 0 ? value : null;
-  }
-
-  List<num> values(String key) {
-    final series = interval['timeseries'];
-    final list = series is RecordMap ? series[key] : null;
-    if (list is! List) return [];
-    return [
-      for (final point in list)
-        if (point is List && point.length >= 2 && point[1] is num)
-          point[1] as num,
-    ];
   }
 }
 

@@ -1,11 +1,11 @@
 import 'dart:convert';
+import 'history.dart' show appFolder;
 import 'dart:io';
 import 'package:flutter/services.dart';
 
 typedef SavedLogin = ({String refresh, String device});
 
 const _channel = MethodChannel('d8sleep/session');
-Directory? appFolder;
 
 Future<void> initializeFolder() async {
   if (Platform.isWindows) {

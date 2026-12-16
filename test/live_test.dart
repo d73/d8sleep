@@ -1,4 +1,6 @@
 import 'package:d8sleep/login_store.dart';
+import 'package:d8sleep/session_charts.dart';
+import 'package:d8sleep/history.dart';
 import 'dart:convert';
 
 import 'package:d8sleep/eight_api.dart';
@@ -26,6 +28,7 @@ class MemoryLogin extends LoginStore {
 }
 
 class FakePod {
+  String? deviceName;
   int renewals = 0;
   String left = 'user-a';
   int target = -35;
@@ -69,6 +72,9 @@ class FakePod {
           'leftUserId': left,
           'rightUserId': 'user-b',
           'modelString': 'Pod Test',
+          'deviceName': deviceName,
+          'firmwareVersion': 'test-1.0',
+          'priming': false,
           'online': true,
           'hasWater': true,
         },
@@ -82,9 +88,32 @@ class FakePod {
             'ts': '2026-12-12T02:12:00Z',
             'score': 89,
             'stageSummary': {'sleepDuration': 25200, 'deepDuration': 1200},
+            'stages': [
+              for (var i = 0; i < 8; i++) ...[
+                {'stage': 'light', 'duration': 1500},
+                {'stage': 'deep', 'duration': 900},
+                {'stage': 'rem', 'duration': 600},
+                {'stage': 'awake', 'duration': 150},
+                {'stage': 'out', 'duration': 90},
+              ],
+            ],
             'timeseries': {
+              'tempBedC': [
+                ['2026-12-12T02:12:00Z', 25],
+                ['2026-12-12T02:22:00Z', 27],
+              ],
               'heartRate': [
-                ['time', 62],
+                for (var i = 0; i < 40; i++)
+                  [
+                    DateTime.utc(
+                      2026,
+                      12,
+                      12,
+                      2,
+                      12 + i * 10,
+                    ).toIso8601String(),
+                    58 + (i * 7) % 9 + i % 5,
+                  ],
               ],
             },
           },
@@ -121,6 +150,104 @@ class FakePod {
 }
 
 void main() {
+  test(
+    'series preserve gaps, convert units and round-trip chart preferences',
+    () {
+      final night = Night.parse({
+        'ts': '2026-12-12T02:00:00Z',
+        'timeseries': {
+          'tempBedC': [
+            for (final hour in ['05:00', '02:10', '02:00', '02:20'])
+              ['2026-12-12T$hour:00Z', 25],
+            ['bad', 8],
+          ],
+        },
+      })!;
+      final line = Series.read(night, 'tempBedC', true);
+      expect(line.low, 77);
+      expect(line.points.length, 4);
+      expect(line.hasGap, isTrue);
+      expect(
+        line.nearest(DateTime.utc(2026, 12, 12, 3).millisecondsSinceEpoch),
+        isNull,
+      );
+      final prefs = ChartPrefs()
+        ..load({
+          'order': ['tempBedC', 'tempBedC', 'bad'],
+          'active': ['hrv'],
+          'colors': {'hrv': '#114455'},
+        });
+      final saved = ChartPrefs()..load(prefs.toJson());
+      expect(saved.order.first, 'tempBedC');
+      expect(saved.order.length, 5);
+      expect(saved.active, {'hrv'});
+      expect(saved.colors['hrv'], 0xff114455);
+    },
+  );
+  testWidgets(
+    'named Pod, chart visibility and independent confirmation settings',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(900, 1300);
+      addTearDown(tester.view.reset);
+      final fake = FakePod()..deviceName = 'Bedroom';
+      final store = MemoryLogin()
+        ..saved = (refresh: 'fixture-refresh', device: 'pod');
+      await tester.pumpWidget(
+        SleepApp(clientFactory: () => fake.client, loginStore: store),
+      );
+      await tester.pumpAndSettle();
+      Future<void> tap(String text) async {
+        await tester.tap(find.text(text));
+        await tester.pumpAndSettle();
+      }
+
+      for (final title in [
+        'Bedroom Controls',
+        'Status',
+        'Settings',
+        'Sessions',
+      ]) {
+        expect(
+          tester.getSize(find.widgetWithText(TextButton, title)).width,
+          157,
+        );
+      }
+      await tap('Sessions');
+      await tester.tap(find.widgetWithText(FilterChip, 'Bed Temp'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('own scale'), findsOneWidget);
+      await tester.tap(find.byType(Timeline));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('HR '), findsOneWidget);
+      await tap('Settings');
+      await tap('Session charts');
+      await tap('Confirm temperature changes');
+      await tap('Sessions');
+      expect(find.byType(Timeline), findsNothing);
+      expect(find.text('Sleep score 89'), findsOneWidget);
+      await tap('Bedroom Controls');
+      final drag = await tester.startGesture(
+        tester.getCenter(find.byType(Slider)),
+      );
+      await drag.moveBy(const Offset(100, 0));
+      await tester.pump();
+      expect(fake.writes, 0);
+      await drag.up();
+      await tester.pumpAndSettle();
+      expect(fake.writes, 1);
+      await tap('On');
+      await tap('Cancel');
+      expect(fake.writes, 1);
+      await tap('Settings');
+      await tap('Confirm before turning Pod on or off');
+      await tap('Bedroom Controls');
+      await tap('On');
+      expect(fake.off, isTrue);
+      expect(fake.writes, 2);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
   test('JSONC preserves comment markers inside strings', () {
     expect(
       decodeConfig(
@@ -138,6 +265,8 @@ void main() {
       await tester.pumpWidget(
         SleepApp(clientFactory: () => fake.client, loginStore: store),
       );
+      expect(find.text('Loading…'), findsOneWidget);
+      expect(find.byType(TextField), findsNothing);
       await tester.pumpAndSettle();
       expect(find.text('Live'), findsOneWidget);
       expect(fake.renewals, 1);
@@ -153,6 +282,8 @@ void main() {
     await tester.pumpWidget(
       SleepApp(clientFactory: () => fake.client, loginStore: store),
     );
+    expect(find.text('Loading…'), findsOneWidget);
+    expect(find.byType(TextField), findsNothing);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Stay logged in'));
     await tester.pumpAndSettle();
@@ -252,9 +383,16 @@ void main() {
       expect(fake.writes, 1);
       await tap('Status');
       expect(find.text('Water present'), findsOneWidget);
+      expect(find.text('Left'), findsNothing);
+      expect(find.text('Right'), findsNothing);
+      expect(find.text('test-1.0'), findsOneWidget);
+      expect(find.textContaining('Last updated at'), findsOneWidget);
+      expect(find.text('Pod 1'), findsNothing);
       await tap('Sessions');
       expect(find.text('7h 0m'), findsOneWidget);
       expect(find.text('89'), findsOneWidget);
+      expect(find.byType(Timeline), findsOneWidget);
+      expect(find.byKey(const ValueKey('sleep-stages')), findsOneWidget);
       await tap('Right');
       expect(find.text('Sessions · Right'), findsOneWidget);
       await tap('Settings');

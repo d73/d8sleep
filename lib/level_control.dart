@@ -41,11 +41,12 @@ class LevelControl extends StatelessWidget {
     required this.current,
     required this.unit,
     required this.onChange,
+    this.onFinish,
   });
   final SideSettings side;
   final num? current;
   final String unit;
-  final ValueChanged<int>? onChange;
+  final ValueChanged<int>? onChange, onFinish;
 
   @override
   Widget build(BuildContext context) {
@@ -149,6 +150,10 @@ class LevelControl extends StatelessWidget {
                       divisions: 20,
                       value: side.level.toDouble(),
                       semanticFormatterCallback: (v) => signed(v.round()),
+                      onChangeEnd:
+                          side.enabled && onChange != null && onFinish != null
+                          ? (v) => onFinish!(v.round())
+                          : null,
                       onChanged: side.enabled && onChange != null
                           ? (v) => onChange!(v.round())
                           : null,

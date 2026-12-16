@@ -31,6 +31,7 @@ class _SignInPageState extends State<SignInPage> {
   int devices = 0;
   int index = 0;
   bool busy = false;
+  late bool loading = widget.restore;
   bool transferred = false;
   String? error;
 
@@ -45,15 +46,13 @@ class _SignInPageState extends State<SignInPage> {
   @override
   void initState() {
     super.initState();
-    if (widget.stay && widget.restore) {
-      busy = true;
-      restoreLogin();
-    }
+    if (loading) restoreLogin();
   }
 
   Future<void> restoreLogin() async {
+    final firstFrame = Future<void>.delayed(const Duration(milliseconds: 350));
     try {
-      final login = await widget.store.read();
+      final login = widget.stay ? await widget.store.read() : null;
       if (!mounted || login == null) return;
       final store = widget.store;
       api.onRotation = (token) =>
@@ -69,6 +68,8 @@ class _SignInPageState extends State<SignInPage> {
       }
       final pod = await api.read(index);
       if (!mounted) return;
+      await firstFrame;
+      if (!mounted) return;
       transferred = true;
       widget.onConnected(PodSession(api, index + 1, pod));
     } catch (_) {
@@ -76,7 +77,8 @@ class _SignInPageState extends State<SignInPage> {
       index = 0;
       api.onRotation = null;
     } finally {
-      if (mounted && !transferred) setState(() => busy = false);
+      await firstFrame;
+      if (mounted && !transferred) setState(() => loading = false);
     }
   }
 
@@ -136,119 +138,149 @@ class _SignInPageState extends State<SignInPage> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    body: SafeArea(
-      child: Center(
-        child: SingleChildScrollView(
-          child: AlertDialog(
-            title: const Text('Sign in to Eight Sleep'),
-            scrollable: true,
-            content: SizedBox(
-              width: 350,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  if (devices == 0) ...[
-                    const Text(
-                      'Sign in directly to Eight Sleep. Your password is not saved.',
-                    ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: email,
-                      enabled: !busy,
-                      autocorrect: false,
-                      keyboardType: TextInputType.emailAddress,
-                      textInputAction: TextInputAction.next,
-                      decoration: const InputDecoration(labelText: 'Email'),
-                    ),
-                    TextField(
-                      controller: password,
-                      enabled: !busy,
-                      autocorrect: false,
-                      enableSuggestions: false,
-                      obscureText: true,
-                      onSubmitted: (_) => connect(),
-                      decoration: const InputDecoration(labelText: 'Password'),
-                    ),
-                    const SizedBox(height: 8),
-                    CheckboxListTile(
-                      contentPadding: EdgeInsets.zero,
-                      controlAffinity: ListTileControlAffinity.leading,
-                      title: const Text('Stay logged in'),
-                      value: widget.stay,
-                      onChanged: busy
-                          ? null
-                          : (value) {
-                              widget.onStay(value!);
-                              if (!value) {
-                                widget.store.clear().catchError((Object _) {
-                                  if (mounted) {
-                                    setState(
-                                      () => error =
-                                          'Could not remove the previous login.',
-                                    );
-                                  }
-                                });
-                              }
-                            },
-                    ),
-                  ] else if (devices > 1) ...[
-                    const Text(
-                      'Choose a Pod in the order returned by your account.',
-                    ),
-                    DropdownButton<int>(
-                      value: index,
-                      items: [
-                        for (var i = 0; i < devices; i++)
-                          DropdownMenuItem(
-                            value: i,
-                            child: Text('Pod ${i + 1}'),
+  Widget build(BuildContext context) => loading
+      ? Scaffold(
+          body: Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.bedtime_rounded,
+                  size: 44,
+                  color: Theme.of(context).colorScheme.primary,
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  'd8sleep',
+                  style: Theme.of(context).textTheme.headlineSmall,
+                ),
+                const SizedBox(height: 20),
+                const SizedBox(width: 160, child: LinearProgressIndicator()),
+                const SizedBox(height: 12),
+                const Text('Loading…'),
+              ],
+            ),
+          ),
+        )
+      : Scaffold(
+          body: SafeArea(
+            child: Center(
+              child: SingleChildScrollView(
+                child: AlertDialog(
+                  title: const Text('Sign in to Eight Sleep'),
+                  scrollable: true,
+                  content: SizedBox(
+                    width: 350,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (devices == 0) ...[
+                          const Text(
+                            'Sign in directly to Eight Sleep. Your password is not saved.',
+                          ),
+                          const SizedBox(height: 12),
+                          TextField(
+                            controller: email,
+                            enabled: !busy,
+                            autocorrect: false,
+                            keyboardType: TextInputType.emailAddress,
+                            textInputAction: TextInputAction.next,
+                            decoration: const InputDecoration(
+                              labelText: 'Email',
+                            ),
+                          ),
+                          TextField(
+                            controller: password,
+                            enabled: !busy,
+                            autocorrect: false,
+                            enableSuggestions: false,
+                            obscureText: true,
+                            onSubmitted: (_) => connect(),
+                            decoration: const InputDecoration(
+                              labelText: 'Password',
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          CheckboxListTile(
+                            contentPadding: EdgeInsets.zero,
+                            controlAffinity: ListTileControlAffinity.leading,
+                            title: const Text('Stay logged in'),
+                            value: widget.stay,
+                            onChanged: busy
+                                ? null
+                                : (value) {
+                                    widget.onStay(value!);
+                                    if (!value) {
+                                      widget.store.clear().catchError((
+                                        Object _,
+                                      ) {
+                                        if (mounted) {
+                                          setState(
+                                            () => error =
+                                                'Could not remove the previous login.',
+                                          );
+                                        }
+                                      });
+                                    }
+                                  },
+                          ),
+                        ] else if (devices > 1) ...[
+                          const Text(
+                            'Choose a Pod in the order returned by your account.',
+                          ),
+                          DropdownButton<int>(
+                            value: index,
+                            items: [
+                              for (var i = 0; i < devices; i++)
+                                DropdownMenuItem(
+                                  value: i,
+                                  child: Text('Pod ${i + 1}'),
+                                ),
+                            ],
+                            onChanged: busy
+                                ? null
+                                : (i) => setState(() => index = i!),
+                          ),
+                        ],
+                        if (busy)
+                          const Padding(
+                            padding: EdgeInsets.only(top: 16),
+                            child: LinearProgressIndicator(),
+                          ),
+                        if (error != null)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 12),
+                            child: Text(
+                              error!,
+                              style: TextStyle(
+                                color: Theme.of(context).colorScheme.error,
+                              ),
+                            ),
                           ),
                       ],
-                      onChanged: busy
-                          ? null
-                          : (i) => setState(() => index = i!),
+                    ),
+                  ),
+                  actions: [
+                    if (devices > 0)
+                      TextButton(
+                        onPressed: busy
+                            ? null
+                            : () => setState(() {
+                                devices = 0;
+                                index = 0;
+                                error = null;
+                              }),
+                        child: const Text('Back'),
+                      ),
+                    FilledButton(
+                      onPressed: busy ? null : connect,
+                      child: Text(devices == 0 ? 'Sign in' : 'Connect'),
                     ),
                   ],
-                  if (busy)
-                    const Padding(
-                      padding: EdgeInsets.only(top: 16),
-                      child: LinearProgressIndicator(),
-                    ),
-                  if (error != null)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 12),
-                      child: Text(
-                        error!,
-                        style: TextStyle(
-                          color: Theme.of(context).colorScheme.error,
-                        ),
-                      ),
-                    ),
-                ],
+                ),
               ),
             ),
-            actions: [
-              if (devices > 0)
-                TextButton(
-                  onPressed: busy
-                      ? null
-                      : () => setState(() {
-                          devices = 0;
-                          index = 0;
-                          error = null;
-                        }),
-                  child: const Text('Back'),
-                ),
-              FilledButton(
-                onPressed: busy ? null : connect,
-                child: Text(devices == 0 ? 'Sign in' : 'Connect'),
-              ),
-            ],
           ),
-        ),
-      ),
-    ),
-  );
+        );
 }
