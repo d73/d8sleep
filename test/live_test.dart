@@ -46,6 +46,23 @@ class FakePod {
         },
       });
     }
+    if (path.endsWith('/intervals')) {
+      return json({
+        'intervals': [
+          {
+            'id': 'sleep1',
+            'ts': '2026-12-12T02:12:00Z',
+            'score': 89,
+            'stageSummary': {'sleepDuration': 25200, 'deepDuration': 1200},
+            'timeseries': {
+              'heartRate': [
+                ['time', 62],
+              ],
+            },
+          },
+        ],
+      });
+    }
     if (request.method == 'PUT') {
       expect(path, '/v1/users/user-a/temperature');
       writes++;
@@ -124,38 +141,67 @@ void main() {
       ),
     );
   });
-  testWidgets('live UI requires explicit apply and sign out returns to demo', (
-    tester,
-  ) async {
-    final fake = FakePod();
-    tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(320, 760);
-    addTearDown(tester.view.reset);
-    await tester.pumpWidget(SleepApp(clientFactory: () => fake.client));
-    Future<void> tap(String label) async {
-      await tester.ensureVisible(find.text(label));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text(label));
-      await tester.pumpAndSettle();
-    }
+  testWidgets(
+    'live UI requires explicit apply and sign out clears live controls',
+    (tester) async {
+      final fake = FakePod();
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(320, 760);
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(SleepApp(clientFactory: () => fake.client));
+      Future<void> tap(String label) async {
+        await tester.ensureVisible(find.text(label));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(label));
+        await tester.pumpAndSettle();
+      }
 
-    await tap('Sign in to Eight Sleep');
-    await tester.enterText(find.byType(TextField).first, 'demo@example.com');
-    await tester.enterText(find.byType(TextField).last, 'test');
-    await tap('Sign in');
-    expect(find.text('Live'), findsOneWidget);
-    expect(find.text('-3.5'), findsOneWidget);
-    await tester.tap(find.byType(Slider));
-    await tester.pumpAndSettle();
-    expect(fake.writes, 0);
-    await tap('Apply to Pod');
-    expect(fake.writes, 1);
-    expect(fake.target, 0);
-    await tap('On');
-    await tap('Cancel');
-    expect(fake.writes, 1);
-    await tap('Sign out');
-    expect(find.text('Demo mode'), findsOneWidget);
-    expect(find.text('Pod Test'), findsNothing);
-  });
+      expect(find.byType(Slider), findsNothing);
+      await tester.enterText(find.byType(TextField).first, 'demo@example.com');
+      await tester.enterText(find.byType(TextField).last, 'test');
+      await tap('Sign in');
+      expect(find.text('Live'), findsOneWidget);
+      expect(find.text('-3.5'), findsOneWidget);
+      await tester.tap(find.byType(Slider));
+      await tester.pumpAndSettle();
+      expect(fake.writes, 0);
+      await tap('Apply to Pod');
+      expect(fake.writes, 1);
+      expect(fake.target, 0);
+      await tap('On');
+      await tap('Cancel');
+      expect(fake.writes, 1);
+      await tap('Status');
+      expect(find.text('Water present'), findsOneWidget);
+      await tap('Sessions');
+      expect(find.text('7h 0m'), findsOneWidget);
+      expect(find.text('89'), findsOneWidget);
+      await tap('Right');
+      expect(find.text('Sessions · Right'), findsOneWidget);
+      await tap('Settings');
+      expect(find.text('Sign out when idle'), findsOneWidget);
+      await tap('°F');
+      await tester.tap(find.byTooltip('Teal'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(Icons.light_mode_outlined));
+      await tester.pumpAndSettle();
+      tester.view.physicalSize = const Size(1200, 800);
+      await tester.pumpAndSettle();
+      await tap('Pod Test Controls');
+      expect(find.text('+1'), findsOneWidget);
+      expect(find.textContaining('°F'), findsOneWidget);
+      expect(
+        Theme.of(tester.element(find.byType(Slider))).colorScheme.primary,
+        accents['Teal'],
+      );
+      expect(
+        Theme.of(tester.element(find.byType(Slider))).brightness,
+        Brightness.light,
+      );
+      expect(find.byType(Drawer), findsNothing);
+      await tap('Sign out');
+      expect(find.text('Sign in to Eight Sleep'), findsOneWidget);
+      expect(find.text('Pod Test'), findsNothing);
+    },
+  );
 }

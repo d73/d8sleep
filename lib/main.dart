@@ -1,3 +1,7 @@
+import 'dart:convert';
+import 'dart:io';
+import 'history.dart';
+import 'sessions.dart';
 import 'dart:async';
 import 'package:http/http.dart' as http;
 import 'eight_api.dart';
@@ -80,41 +84,95 @@ class Dashboard extends StatefulWidget {
 }
 
 class _DashboardState extends State<Dashboard> {
-  final sides = [
-    const SideSettings(level: -3, enabled: true),
-    const SideSettings(level: 2, enabled: true),
-  ];
-  static const demoNames = ['Left', 'Right'];
-  static const demoLevels = [-1, 1];
   int selected = 0;
-  bool settings = false;
+  int tab = 0;
+  int idle = 0;
   String unit = 'Off';
-  final panels = <int>{};
+  Timer? idleTimer;
+  File? get settingsFile =>
+      localFolder == null ? null : File('${localFolder!.path}/settings.json');
+
+  @override
+  void initState() {
+    super.initState();
+    final file = settingsFile;
+    if (file == null || !file.existsSync()) return;
+    try {
+      final prefs = jsonDecode(file.readAsStringSync());
+      if (prefs is! Map) return;
+      if (['Off', '°C', '°F'].contains(prefs['unit'])) unit = prefs['unit'];
+      final minutes = prefs['idle'];
+      if (minutes is int && minutes >= 5 && minutes <= 1440) idle = minutes;
+      final accent = accents[prefs['color']];
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        if (accent != null) widget.onAccent(accent);
+        widget.onDay(prefs['day'] == true);
+      });
+    } on FileSystemException {
+      return;
+    } on FormatException {
+      return;
+    }
+  }
+
+  void saveSettings({Color? accent, bool? light}) {
+    final file = settingsFile;
+    if (file == null) return;
+    try {
+      file.parent.createSync(recursive: true);
+      file.writeAsStringSync(
+        jsonEncode({
+          'color': accents.keys.firstWhere(
+            (key) => accents[key] == (accent ?? colors.primary),
+            orElse: () => 'Blue',
+          ),
+          'day': light ?? day,
+          'unit': unit,
+          'idle': idle,
+        }),
+      );
+    } on FileSystemException {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not save display settings.')),
+      );
+    }
+  }
+
+  void activity() {
+    idleTimer?.cancel();
+    if (idle == 0 || session == null) return;
+    idleTimer = Timer(Duration(minutes: idle), () {
+      if (!mounted || session == null) return;
+      if (confirming) Navigator.of(context).pop(false);
+      setState(disconnect);
+    });
+  }
+
+  void changeIdle(int value) {
+    setState(() => idle = value);
+    activity();
+    saveSettings();
+  }
+
   PodSession? session;
   Timer? timer;
   int? pending;
   bool confirming = false;
-  bool get live => session != null;
-  List<String> get names =>
-      session?.pod.sides.map((s) => s.name).toList() ?? demoNames;
-  Reading? get reading => session?.pod.sides[selected];
-  num? get current => live ? reading!.current : demoLevels[selected];
-  String get connection => !live
-      ? 'Demo mode'
-      : session!.error != null
+  List<String> get names => session!.pod.sides.map((s) => s.name).toList();
+  Reading get reading => session!.pod.sides[selected];
+  num? get current => reading.current;
+  String get connection => session!.error != null
       ? 'Stale'
       : session!.pod.online == false
       ? 'Offline'
       : 'Live';
   bool get writable =>
-      !live || (session!.canChange && reading!.power != null && !confirming);
-  SideSettings get side => live
-      ? SideSettings(
-          level: pending ?? reading!.target ?? 0,
-          enabled: reading!.power == true,
-        )
-      : sides[selected];
-
+      session!.canChange && reading.power != null && !confirming;
+  SideSettings get side => SideSettings(
+    level: pending ?? reading.target ?? 0,
+    enabled: reading.power == true,
+  );
   void sync() {
     final prior = selectedName;
     final next = names.indexOf(prior);
@@ -125,20 +183,11 @@ class _DashboardState extends State<Dashboard> {
 
   String selectedName = 'Left';
 
-  Future<void> connect() async {
-    final api = EightApi(widget.clientFactory?.call() ?? http.Client());
-    final result = await showDialog<PodSession>(
-      context: context,
-      builder: (_) => SignInDialog(api: api),
-    );
-    if (result == null) return;
-    if (!mounted) {
-      result.dispose();
-      return;
-    }
+  void connected(PodSession result) {
     session = result..addListener(sync);
     selectedName = names.first;
     sync();
+    activity();
     timer = Timer.periodic(const Duration(minutes: 1), (_) {
       if (!confirming &&
           pending == null &&
@@ -154,7 +203,9 @@ class _DashboardState extends State<Dashboard> {
     session?.dispose();
     session = null;
     selected = 0;
-    selectedName = demoNames.first;
+    tab = 0;
+    idleTimer?.cancel();
+    selectedName = '';
     pending = null;
   }
 
@@ -165,12 +216,8 @@ class _DashboardState extends State<Dashboard> {
   }
 
   Future<void> power() async {
-    if (!live) {
-      update(side.toggle());
-      return;
-    }
     final s = session!;
-    final r = reading!;
+    final r = reading;
     final next = !side.enabled;
     confirming = true;
     final ok = await showDialog<bool>(
@@ -193,23 +240,11 @@ class _DashboardState extends State<Dashboard> {
       ),
     );
     confirming = false;
-    if (mounted && ok == true) await s.change(r, power: next);
+    if (mounted && session == s && ok == true) await s.change(r, power: next);
   }
 
   Widget account() {
-    final s = session;
-    if (s == null) {
-      return Center(
-        child: TextButton.icon(
-          onPressed: connect,
-          icon: const Icon(Icons.login, size: 18),
-          label: Text(
-            'Sign in to Eight Sleep',
-            style: TextStyle(color: colors.onSurface),
-          ),
-        ),
-      );
-    }
+    final s = session!;
     final last = TimeOfDay.fromDateTime(s.checked).format(context);
     return Column(
       children: [
@@ -231,7 +266,7 @@ class _DashboardState extends State<Dashboard> {
                     ? () {
                         final level = pending!;
                         setState(() => pending = null);
-                        s.change(reading!, level: level);
+                        s.change(reading, level: level);
                       }
                     : null,
                 child: const Text('Apply to Pod'),
@@ -267,127 +302,172 @@ class _DashboardState extends State<Dashboard> {
 
   ColorScheme get colors => Theme.of(context).colorScheme;
   bool get day => colors.brightness == Brightness.light;
-  void update(SideSettings next) => setState(() => sides[selected] = next);
-
   @override
   Widget build(BuildContext context) {
-    final wide = MediaQuery.sizeOf(context).width >= 1200;
-    Widget drawer(int index) => Drawer(
-      width: (MediaQuery.sizeOf(context).width * .92).clamp(0.0, 380.0),
-      child: SafeArea(
-        child: Builder(
-          builder: (ctx) => panel(index, () => Navigator.pop(ctx)),
-        ),
-      ),
-    );
-    return Scaffold(
-      drawer: wide ? null : drawer(0),
-      endDrawer: wide ? null : drawer(1),
-      body: DecoratedBox(
-        decoration: BoxDecoration(
-          gradient: RadialGradient(
-            center: const Alignment(0, -1.2),
-            radius: .65,
-            colors: [
-              day ? const Color(0xffdce6f6) : const Color(0xff28334a),
-              Theme.of(context).scaffoldBackgroundColor,
-            ],
-          ),
-        ),
-        child: SafeArea(
-          child: SizedBox.expand(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.symmetric(vertical: 16),
-              child: Builder(builder: (ctx) => stage(ctx, wide)),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget stage(BuildContext ctx, bool wide) {
-    void toggle(int i) {
-      if (wide) {
-        setState(() {
-          if (!panels.remove(i)) panels.add(i);
-        });
-      } else if (i == 0) {
-        Scaffold.of(ctx).openDrawer();
-      } else {
-        Scaffold.of(ctx).openEndDrawer();
-      }
+    final s = session;
+    if (s == null) {
+      return SignInPage(
+        clientFactory: widget.clientFactory,
+        onConnected: connected,
+      );
     }
-
-    Widget dock(int i) => SizedBox(
-      width: 340,
-      child: panels.contains(i) ? box(panel(i, () => toggle(i))) : null,
-    );
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.center,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        if (wide) dock(0),
-        Flexible(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 480),
-              child: box(controls(wide, toggle)),
+    final labels = [
+      '${s.pod.model} Controls',
+      'Status',
+      'Sessions',
+      'Settings',
+    ];
+    return Listener(
+      onPointerDown: (_) => activity(),
+      onPointerSignal: (_) => activity(),
+      child: Focus(
+        onKeyEvent: (_, event) {
+          activity();
+          return KeyEventResult.ignored;
+        },
+        child: Scaffold(
+          body: DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: RadialGradient(
+                center: const Alignment(0, -1.2),
+                radius: .65,
+                colors: [
+                  day ? const Color(0xffdce6f6) : const Color(0xff28334a),
+                  Theme.of(context).scaffoldBackgroundColor,
+                ],
+              ),
+            ),
+            child: SafeArea(
+              child: SizedBox.expand(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.all(16),
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 640),
+                      child: Column(
+                        children: [
+                          LayoutBuilder(
+                            builder: (ctx, c) {
+                              final compact =
+                                  c.maxWidth < 520 ||
+                                  MediaQuery.textScalerOf(ctx).scale(14) > 18;
+                              return Wrap(
+                                spacing: 4,
+                                runSpacing: 4,
+                                children: [
+                                  for (var i = 0; i < labels.length; i++)
+                                    SizedBox(
+                                      width: compact
+                                          ? (c.maxWidth - 4) / 2
+                                          : (c.maxWidth - 12) *
+                                                (i == 0 ? 0.37 : 0.21),
+                                      child: Semantics(
+                                        selected: tab == i,
+                                        child: TextButton(
+                                          style: TextButton.styleFrom(
+                                            backgroundColor: i == tab
+                                                ? colors.primary
+                                                : colors.surfaceContainer,
+                                            foregroundColor: i == tab
+                                                ? Colors.white
+                                                : colors.onSurfaceVariant,
+                                            minimumSize: const Size(0, 44),
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 6,
+                                            ),
+                                            shape: RoundedRectangleBorder(
+                                              borderRadius:
+                                                  BorderRadius.circular(12),
+                                            ),
+                                          ),
+                                          onPressed: () => setState(() {
+                                            tab = i;
+                                            pending = null;
+                                          }),
+                                          child: Text(
+                                            labels[i],
+                                            textAlign: TextAlign.center,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              );
+                            },
+                          ),
+                          const SizedBox(height: 12),
+                          ConstrainedBox(
+                            constraints: BoxConstraints(
+                              maxWidth: tab == 2 ? 640 : 480,
+                            ),
+                            child: box(
+                              Padding(
+                                padding: const EdgeInsets.fromLTRB(
+                                  20,
+                                  18,
+                                  20,
+                                  12,
+                                ),
+                                child: Column(
+                                  children: [
+                                    if (tab == 0) header(),
+                                    if (tab == 0) const SizedBox(height: 16),
+                                    if (tab != 3 && names.length > 1)
+                                      sideSelector(),
+                                    if (tab != 0) const SizedBox(height: 14),
+                                    switch (tab) {
+                                      0 => controls(),
+                                      1 => statusTab(),
+                                      2 => SessionsTab(
+                                        key: ValueKey(reading.historyKey),
+                                        session: s,
+                                        reading: reading,
+                                      ),
+                                      _ => preferences(),
+                                    },
+                                    const SizedBox(height: 12),
+                                    const Divider(height: 1),
+                                    account(),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             ),
           ),
         ),
-        if (wide) dock(1),
-      ],
+      ),
     );
   }
 
-  Widget controls(bool wide, ValueChanged<int> toggle) => Column(
+  Widget controls() => Column(
     children: [
-      Stack(
-        alignment: Alignment.center,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(22, 22, 22, 20),
-            child: Column(
-              children: [
-                header(),
-                const SizedBox(height: 18),
-                if (names.length > 1) sideSelector(),
-                if (live && reading!.target == null)
-                  const Padding(
-                    padding: EdgeInsets.all(64),
-                    child: Text('Target unavailable'),
-                  )
-                else
-                  LevelControl(
-                    side: side,
-                    current: current,
-                    unit: unit,
-                    onChange: !writable
-                        ? null
-                        : (n) {
-                            if (live) {
-                              setState(
-                                () => pending = n == reading!.target ? null : n,
-                              );
-                            } else {
-                              update(side.withLevel(n));
-                            }
-                          },
-                  ),
-                const SizedBox(height: 25),
-                const Divider(height: 1),
-                const SizedBox(height: 16),
-                footer(),
-                account(),
-              ],
-            ),
-          ),
-          for (var i = 0; i < 2; i++) panelTab(i, wide, toggle),
-        ],
-      ),
-      if (settings) preferences(),
+      if (reading.target == null)
+        const Padding(
+          padding: EdgeInsets.all(64),
+          child: Text('Target unavailable'),
+        )
+      else
+        LevelControl(
+          side: side,
+          current: current,
+          unit: unit,
+          onChange: !writable
+              ? null
+              : (n) {
+                  setState(() => pending = n == reading.target ? null : n);
+                },
+        ),
+      const SizedBox(height: 25),
+      const Divider(height: 1),
+      const SizedBox(height: 16),
+      footer(),
     ],
   );
   Widget header() => Row(
@@ -446,7 +526,7 @@ class _DashboardState extends State<Dashboard> {
           ),
           onPressed: writable && pending == null ? power : null,
           child: Text(
-            live && reading!.power == null
+            reading.power == null
                 ? '—'
                 : side.enabled
                 ? 'On'
@@ -491,15 +571,6 @@ class _DashboardState extends State<Dashboard> {
   );
   Widget footer() => Row(
     children: [
-      IconButton.outlined(
-        tooltip: 'Settings',
-        style: IconButton.styleFrom(
-          side: BorderSide(color: colors.primary),
-          backgroundColor: colors.surfaceContainer,
-        ),
-        onPressed: () => setState(() => settings = !settings),
-        icon: const Icon(Icons.settings_outlined, size: 20),
-      ),
       if (side.enabled && current != null)
         Expanded(
           child: Text.rich(
@@ -521,32 +592,6 @@ class _DashboardState extends State<Dashboard> {
         ),
     ],
   );
-  Widget panelTab(int i, bool wide, ValueChanged<int> toggle) => Align(
-    alignment: i == 0 ? Alignment.centerLeft : Alignment.centerRight,
-    child: RotatedBox(
-      quarterTurns: i == 0 ? 3 : 1,
-      child: TextButton(
-        style: TextButton.styleFrom(
-          minimumSize: const Size(90, 36),
-          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-          shape: const RoundedRectangleBorder(
-            borderRadius: BorderRadius.vertical(top: Radius.circular(10)),
-          ),
-          backgroundColor: wide && panels.contains(i)
-              ? colors.primary
-              : colors.surfaceContainer,
-          foregroundColor: wide && panels.contains(i)
-              ? Colors.white
-              : colors.onSurfaceVariant,
-        ),
-        onPressed: () => toggle(i),
-        child: Text(
-          i == 0 ? '‹ Pod status' : 'Session ›',
-          style: const TextStyle(fontSize: 12),
-        ),
-      ),
-    ),
-  );
   Widget box(Widget content) => DecoratedBox(
     decoration: BoxDecoration(
       color: colors.surface,
@@ -563,6 +608,27 @@ class _DashboardState extends State<Dashboard> {
     child: content,
   );
 
+  static const idleOptions = {
+    0: 'Never',
+    5: '5 minutes',
+    15: '15 minutes',
+    30: '30 minutes',
+    60: '60 minutes',
+  };
+  bool customIdle = false;
+  Widget idleChoice() => DropdownButton<int>(
+    value: customIdle || !idleOptions.containsKey(idle) ? -1 : idle,
+    items: [
+      for (final option in idleOptions.entries)
+        DropdownMenuItem(value: option.key, child: Text(option.value)),
+      const DropdownMenuItem(value: -1, child: Text('Custom…')),
+    ],
+    onChanged: (v) {
+      if (v == null) return;
+      setState(() => customIdle = v == -1);
+      if (v >= 0) changeIdle(v);
+    },
+  );
   Widget preferences() {
     Widget row(String label, Widget options) => Padding(
       padding: const EdgeInsets.symmetric(vertical: 6),
@@ -623,10 +689,9 @@ class _DashboardState extends State<Dashboard> {
       ),
     );
     return Padding(
-      padding: const EdgeInsets.fromLTRB(22, 0, 22, 16),
+      padding: const EdgeInsets.symmetric(vertical: 4),
       child: Column(
         children: [
-          const Divider(height: 1),
           row(
             'Color',
             Wrap(
@@ -635,21 +700,31 @@ class _DashboardState extends State<Dashboard> {
                   IconButton(
                     tooltip: entry.key,
                     style: IconButton.styleFrom(
-                      minimumSize: const Size.square(38),
+                      minimumSize: const Size.square(40),
                       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      padding: const EdgeInsets.all(4),
+                      padding: const EdgeInsets.all(3),
                     ),
-                    onPressed: () => widget.onAccent(entry.value),
-                    icon: CircleAvatar(
-                      radius: 14,
-                      backgroundColor: entry.value,
-                      child: colors.primary == entry.value
-                          ? const Icon(
-                              Icons.check,
-                              color: Colors.white,
-                              size: 16,
-                            )
-                          : null,
+                    onPressed: () {
+                      widget.onAccent(entry.value);
+                      saveSettings(accent: entry.value);
+                    },
+                    icon: Container(
+                      width: 34,
+                      height: 34,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          width: 2,
+                          color: colors.primary == entry.value
+                              ? entry.value
+                              : Colors.transparent,
+                        ),
+                      ),
+                      child: CircleAvatar(
+                        radius: 13,
+                        backgroundColor: entry.value,
+                      ),
                     ),
                   ),
               ],
@@ -657,23 +732,44 @@ class _DashboardState extends State<Dashboard> {
           ),
           row(
             'Temperature',
-            group(['Off', '°C', '°F'], unit, (v) => setState(() => unit = v)),
+            group(['Off', '°C', '°F'], unit, (v) {
+              setState(() => unit = v);
+              saveSettings();
+            }),
           ),
           row(
             'Display mode',
-            group(
-              ['Day', 'Night'],
-              day ? 'Day' : 'Night',
-              (v) => widget.onDay(v == 'Day'),
-            ),
+            group(['Day', 'Night'], day ? 'Day' : 'Night', (v) {
+              widget.onDay(v == 'Day');
+              saveSettings(light: v == 'Day');
+            }),
           ),
+          row('Sign out when idle', idleChoice()),
+          if (customIdle || !idleOptions.containsKey(idle))
+            TextFormField(
+              initialValue: idle == 0 ? '' : idle.toString(),
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(
+                labelText: 'Custom minutes (5–1440)',
+              ),
+              autovalidateMode: AutovalidateMode.onUserInteraction,
+              validator: (text) {
+                final n = int.tryParse(text ?? '');
+                return n != null && n >= 5 && n <= 1440
+                    ? null
+                    : 'Enter 5 to 1440 minutes';
+              },
+              onChanged: (text) {
+                final n = int.tryParse(text);
+                if (n != null && n >= 5 && n <= 1440) changeIdle(n);
+              },
+            ),
         ],
       ),
     );
   }
 
-  Widget panel(int index, VoidCallback close) {
-    final status = index == 0;
+  Widget statusTab() {
     Widget tile(String label, String value) => Container(
       width: double.infinity,
       padding: const EdgeInsets.all(14),
@@ -682,14 +778,17 @@ class _DashboardState extends State<Dashboard> {
         color: colors.surfaceContainer,
         borderRadius: BorderRadius.circular(16),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      child: Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        spacing: 12,
+        crossAxisAlignment: WrapCrossAlignment.center,
+
         children: [
           Text(
             label,
             style: TextStyle(color: colors.onSurfaceVariant, fontSize: 12),
           ),
-          const SizedBox(height: 6),
+
           Text(
             value,
             style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w500),
@@ -697,70 +796,24 @@ class _DashboardState extends State<Dashboard> {
         ],
       ),
     );
-    return SingleChildScrollView(
-      padding: const EdgeInsets.all(20),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  status ? 'Pod status' : 'Session',
-                  style: const TextStyle(
-                    fontSize: 19,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-              ),
-              IconButton(
-                tooltip: 'Close',
-                onPressed: close,
-                icon: const Icon(Icons.close),
-              ),
-            ],
-          ),
-          Text(
-            '$connection · ${names[selected]}',
-            style: TextStyle(color: colors.onSurfaceVariant),
-          ),
-          if (status) ...[
-            tile(
-              'Power',
-              live && reading!.power == null
-                  ? 'Unknown'
-                  : side.enabled
-                  ? 'On'
-                  : 'Off',
-            ),
-            tile(
-              'Target',
-              live
-                  ? (reading!.target == null ? '—' : signed(reading!.target!))
-                  : signed(side.level),
-            ),
-            tile(
-              'Current',
-              side.enabled && current != null ? signed(current!) : '—',
-            ),
-            if (!live)
-              tile('Device details', 'No Pod connected.')
-            else ...[
-              tile('Device', session!.pod.model),
-              tile('Water', switch (session!.pod.water) {
-                true => 'Water present',
-                false => 'Low or absent',
-                null => 'Unknown',
-              }),
-              tile('Mode', reading!.mode ?? 'Unknown'),
-            ],
-          ] else ...[
-            tile('Night summary', 'No session data available.'),
-            tile('Session over time', 'No session samples available.'),
-            tile('Nightly average · min–max', '—'),
-          ],
-        ],
-      ),
+    return Column(
+      children: [
+        tile('Device', session!.pod.model),
+        tile('Connection', connection),
+        tile('Water', switch (session!.pod.water) {
+          true => 'Water present',
+          false => 'Low or absent',
+          null => 'Unknown',
+        }),
+        tile('Mode', reading.mode ?? 'Unknown'),
+        tile('Power', switch (reading.power) {
+          true => 'On',
+          false => 'Off',
+          null => 'Unknown',
+        }),
+        tile('Target', reading.target == null ? '—' : signed(reading.target!)),
+        tile('Current', current == null ? '—' : signed(current!)),
+      ],
     );
   }
 }

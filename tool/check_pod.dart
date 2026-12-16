@@ -1,9 +1,10 @@
+import 'package:d8sleep/history.dart';
 import 'dart:io';
 import 'package:d8sleep/eight_api.dart';
 import 'package:http/http.dart' as http;
 
 // Opt-in read-only local check. No account identifiers or response bodies in logs.
-Future<void> main() async {
+Future<void> main(List<String> args) async {
   final api = EightApi(http.Client());
   try {
     final config = <String, String>{};
@@ -31,6 +32,15 @@ Future<void> main() async {
     for (var i = 0; i < count; i++) {
       final pod = await api.read(i);
       for (final s in pod.sides) {
+        final archive = await s.archive();
+        if (args.contains('--sessions')) {
+          final recent = await api.intervals(s);
+          final combined = combineNights(archive, recent);
+          stdout.writeln(
+            '${s.name}: ${recent.length} recent, ${combined.length} unique sessions',
+          );
+        }
+        stdout.writeln('Verified local ${s.name} sessions: ${archive.length}');
         stdout.writeln(
           'Pod ${i + 1} ${s.name}: power known=${s.power != null}, target available=${s.target != null}, current available=${s.current != null}',
         );

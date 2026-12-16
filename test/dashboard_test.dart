@@ -1,6 +1,8 @@
-import 'package:d8sleep/main.dart';
+import 'dart:io';
+import 'dart:convert';
+import 'package:d8sleep/history.dart';
 import 'package:d8sleep/side_settings.dart';
-import 'package:material_ui/material_ui.dart';
+
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -11,79 +13,35 @@ void main() {
     expect(side.toggle().enabled, isFalse);
     expect(side.toggle().toggle().level, -4);
   });
-  testWidgets('one slider follows the selected side and respects power', (
-    tester,
-  ) async {
-    await tester.pumpWidget(const SleepApp());
-    expect(find.text('Demo mode'), findsOneWidget);
-    final slider = find.byType(Slider);
-    expect(slider, findsOneWidget);
-    await tester.tap(slider);
-    await tester.pumpAndSettle();
-    expect(tester.widget<Slider>(slider).value, 0);
-    await tester.tap(find.text('On'));
-    await tester.pumpAndSettle();
-    expect(tester.widget<Slider>(slider).onChanged, isNull);
-    await tester.tap(find.text('Right'));
-    await tester.pumpAndSettle();
-    expect(find.text('+2'), findsOneWidget);
-    expect(tester.widget<Slider>(slider).onChanged, isNotNull);
-    await tester.tap(find.text('Left'));
-    await tester.pumpAndSettle();
-    expect(find.text('Off'), findsOneWidget);
-    expect(tester.widget<Slider>(slider).value, 0);
-  });
 
-  testWidgets('desktop panels dock and phone drawers open over controls', (
-    tester,
-  ) async {
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
-    tester.view.physicalSize = const Size(1200, 800);
-    await tester.pumpWidget(const SleepApp());
-    await tester.tap(find.text('Right'));
-    await tester.tap(find.text('‹ Pod status'));
-    await tester.tap(find.text('Session ›'));
-    await tester.pumpAndSettle();
-    expect(find.text('Pod status'), findsOneWidget);
-    expect(find.text('Session'), findsOneWidget);
-    tester.view.physicalSize = const Size(320, 640);
-    await tester.pumpAndSettle();
-    expect(find.text('+2'), findsOneWidget);
-    expect(find.text('Session'), findsNothing);
-    for (final tab in ['‹ Pod status', 'Session ›']) {
-      await tester.tap(find.text(tab));
-      await tester.pumpAndSettle();
-      expect(find.text('Demo mode · Right'), findsOneWidget);
-      await tester.tap(find.byTooltip('Close'));
-      await tester.pumpAndSettle();
-    }
-    expect(tester.takeException(), isNull);
-  });
-
-  testWidgets('display controls update accent, mode and estimated degrees', (
-    tester,
-  ) async {
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
-    tester.view.physicalSize = const Size(320, 640);
-    await tester.pumpWidget(const SleepApp());
-    await tester.tap(find.byTooltip('Settings'));
-    await tester.pumpAndSettle();
-    for (final target in [
-      find.byTooltip('Teal'),
-      find.text('°F'),
-      find.byIcon(Icons.light_mode_outlined),
-    ]) {
-      await tester.ensureVisible(target);
-      await tester.pumpAndSettle();
-      await tester.tap(target);
-      await tester.pumpAndSettle();
-    }
-    final scheme = Theme.of(tester.element(find.byType(Slider))).colorScheme;
-    expect(scheme.brightness, Brightness.light);
-    expect(scheme.primary, accents['Teal']);
-    expect(find.text('~74°F'), findsOneWidget);
-    expect(tester.takeException(), isNull);
-  });
+  test(
+    'legacy records are scoped to the signed-in side and merged by ID',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('sleep-fixture-');
+      addTearDown(() => dir.delete(recursive: true));
+      final record = {
+        'id': 'night',
+        'ts': '2026-12-12T02:12:00Z',
+        'stageSummary': {'sleepDuration': 3500},
+      };
+      final file = File(
+        '${dir.path}/left-20261212T021200Z-${archiveKey("user-a", "night")}.json',
+      );
+      await file.writeAsString(
+        jsonEncode({'side': 'left', 'interval': record, 'score': 88}),
+      );
+      await File('${dir.path}/left-bad.json').writeAsString('{');
+      final archived = await archivedNights(dir, 'left', 'user-a');
+      expect(archived.single.duration('sleepDuration'), 3500);
+      expect(await archivedNights(dir, 'left', 'other'), isEmpty);
+      expect(await archivedNights(dir, 'right', 'user-a'), isEmpty);
+      final merged = combineNights(archived, [
+        Night.parse({...record, 'score': 0})!,
+        Night.parse({'id': 'new', 'ts': '2026-12-13T02:12:00Z'})!,
+      ]);
+      expect(merged.length, 2);
+      expect(merged.first.identity, 'new');
+      expect(merged.last.score, 88);
+    },
+  );
 }

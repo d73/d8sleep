@@ -1,3 +1,5 @@
+import 'history.dart';
+import 'dart:io';
 import 'dart:async';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
@@ -29,6 +31,16 @@ class Reading {
   final String name, _user;
   final String? mode;
   final num? target, current;
+  String get historyKey => archiveKey(_user, name);
+  Future<List<Night>> archive() {
+    final folder = localFolder;
+    return archivedNights(
+      folder == null ? null : Directory('${folder.path}/sessions'),
+      name.toLowerCase(),
+      Uri.decodeComponent(_user),
+    );
+  }
+
   bool? get power => mode == null ? null : mode != 'off';
 
   factory Reading.parse(String side, String user, Json data) {
@@ -179,6 +191,52 @@ class EightApi {
       data['online'] is bool ? data['online'] : null,
       data['hasWater'] is bool ? data['hasWater'] : null,
     );
+  }
+
+  Future<List<Night>> intervals(Reading reading) async {
+    final data = await _request(
+      'GET',
+      '$_client/users/${reading._user}/intervals',
+    );
+    final items = data['intervals'];
+    if (items is! List) throw _invalid;
+    final nights = items.map((v) => Night.parse(v)).whereType<Night>().toList()
+      ..sort((a, b) => b.start.compareTo(a.start));
+    if (nights.isEmpty || nights.every((n) => n.score != null)) return nights;
+    // The intervals endpoint often reports 0. Trends supply a daily score
+    // for the matching main session only, never for every nap that day.
+    final selected = nights.take(14);
+    final zone = selected.first.interval['timezone'];
+    String day(DateTime d) => d.toIso8601String().substring(0, 10);
+    final uri = Uri.parse('$_client/users/${reading._user}/trends').replace(
+      queryParameters: {
+        'tz': zone is String && zone.isNotEmpty ? zone : 'UTC',
+        'from': day(selected.last.start.subtract(const Duration(days: 1))),
+        'to': day(selected.first.start.add(const Duration(days: 1))),
+        'include-main': 'false',
+        'include-all-sessions': 'true',
+        'model-version': 'v2',
+      },
+    );
+    try {
+      final days = (await _request('GET', uri.toString()))['days'];
+      if (days is! List) return nights;
+      final scores = <String, num>{};
+      for (final item in days) {
+        if (item is! Json) continue;
+        final score = item['score'];
+        final id = item['mainSessionId'];
+        if (score is num && score > 0 && id != null) {
+          scores[id.toString()] = score;
+        }
+      }
+      return [
+        for (final n in nights)
+          Night(n.interval, n.start, n.score ?? scores[n.identity]),
+      ];
+    } on PodError {
+      return nights;
+    }
   }
 
   // Recheck assignment before a command. Never replay a PUT on failure.

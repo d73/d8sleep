@@ -1,3 +1,4 @@
+import 'history.dart';
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 
@@ -16,6 +17,33 @@ class PodSession extends ChangeNotifier {
   String? error;
   DateTime checked = DateTime.now();
   bool get canChange => !busy && error == null && pod.online != false;
+
+  Future<({List<Night> nights, String? warning})> history(
+    Reading reading,
+  ) async {
+    if (!pod.sides.contains(reading) || _disposed) {
+      throw StateError('No active side');
+    }
+    final warnings = <String>[];
+    var archived = <Night>[];
+    var recent = <Night>[];
+    try {
+      archived = await reading.archive();
+    } catch (_) {
+      warnings.add('Local history unavailable.');
+    }
+    if (!_disposed) {
+      try {
+        recent = await _api.intervals(reading);
+      } catch (_) {
+        warnings.add('Could not refresh recent sessions.');
+      }
+    }
+    return (
+      nights: combineNights(archived, recent),
+      warning: warnings.isEmpty ? null : warnings.join(' '),
+    );
+  }
 
   Future<void> refresh() => _perform(() => _api.read(number - 1));
 
