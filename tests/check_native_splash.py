@@ -171,7 +171,8 @@ class PrivateDesktop:
 
 
 def make_link(fixture, executable, fields=()):
-    native = fixture.scripts / "d8sleep-splash.exe"
+    native = fixture.project / "bin" / "d8sleep-splash.exe"
+    native.parent.mkdir(exist_ok=True)
     if not native.exists():
         shutil.copy2(executable, native)
     recipe = {"target": str(native), "args": " ".join(fields)}

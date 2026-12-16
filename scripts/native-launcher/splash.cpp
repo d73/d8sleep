@@ -158,8 +158,10 @@ std::vector<wchar_t> childEnvironment(HANDLE writer) {
 }
 
 bool startController(Splash& splash) {
-    const auto directory = executableDirectory();
-    if (directory.empty()) return false;
+    const auto bin = executableDirectory();
+    const auto separator = bin.find_last_of(L'\\');
+    if (separator == std::wstring::npos) return false;
+    const auto directory = bin.substr(0, separator) + L"\\scripts";
     wchar_t system[MAX_PATH]{};
     const auto length = GetSystemDirectoryW(system, ARRAYSIZE(system));
     if (!length || length >= ARRAYSIZE(system)) return false;
