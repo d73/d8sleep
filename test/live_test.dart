@@ -213,7 +213,7 @@ void main() {
       await tester.pumpWidget(
         SleepApp(clientFactory: () => fake.client, loginStore: store),
       );
-      expect(find.text('Version 0.11'), findsOneWidget);
+      expect(find.text('Version 0.12'), findsOneWidget);
       await tester.pumpAndSettle();
       Future<void> tap(String text) async {
         await tester.tap(find.text(text));
@@ -223,7 +223,6 @@ void main() {
       final panelSize = tester.getSize(
         find.byType(SingleChildScrollView).first,
       );
-      final signOutPosition = tester.getCenter(find.text('Sign out'));
       for (final title in [
         'Bedroom Controls',
         'Status',
@@ -232,11 +231,18 @@ void main() {
         'Summary',
       ]) {
         await tap(title);
+        final button = tester.widget<TextButton>(
+          find.widgetWithText(TextButton, title),
+        );
+        expect(button.style!.side!.resolve({})!.width, greaterThanOrEqualTo(1));
         expect(
           tester.getSize(find.byType(SingleChildScrollView).first),
           panelSize,
         );
-        expect(tester.getCenter(find.text('Sign out')), signOutPosition);
+        expect(
+          find.text('Sign out'),
+          title == 'Settings' ? findsOneWidget : findsNothing,
+        );
         expect(
           tester.getSize(find.widgetWithText(TextButton, title)).width,
           closeTo(124.8, 0.01),
@@ -309,6 +315,11 @@ void main() {
         .first;
     final timeline = find.byType(Timeline);
     final original = tester.getRect(timeline);
+    tester.view.physicalSize = const Size(966, 845);
+    await tester.pumpAndSettle();
+    expect(tester.getRect(timeline).height, closeTo(original.height + 200, 1));
+    tester.view.physicalSize = const Size(966, 645);
+    await tester.pumpAndSettle();
     final tabs = tester.getRect(find.text('Charts'));
     expect(tester.state<ScrollableState>(scroll).position.maxScrollExtent, 0);
     await tester.tap(find.byTooltip('Chart colors and order'));
@@ -370,6 +381,53 @@ void main() {
     expect(prefs.colors['hrv'], 0xff234567);
     expect(prefs.active.contains('hrv'), isFalse);
     expect(prefs.order.first, 'tempRoomC');
+  });
+  test('display preferences migrate from day flags and default to System', () {
+    expect(savedDisplayMode({}), 'System');
+    expect(savedDisplayMode({'day': true}), 'Day');
+    expect(savedDisplayMode({'day': false}), 'Night');
+    expect(savedDisplayMode({'day': false, 'displayMode': 'System'}), 'System');
+  });
+  testWidgets('System follows OS changes and explicit themes stay fixed', (
+    tester,
+  ) async {
+    final platform = tester.binding.platformDispatcher;
+    addTearDown(platform.clearPlatformBrightnessTestValue);
+    platform.platformBrightnessTestValue = Brightness.dark;
+    final fake = FakePod();
+    final store = MemoryLogin()
+      ..saved = (refresh: 'fixture-refresh', device: 'pod');
+    await tester.pumpWidget(
+      SleepApp(clientFactory: () => fake.client, loginStore: store),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Settings'));
+    await tester.pumpAndSettle();
+    expect(find.text('Version 0.12'), findsOneWidget);
+    expect(
+      tester.getCenter(find.text('Account')).dy,
+      greaterThan(tester.getCenter(find.text('Sign out when idle')).dy),
+    );
+    expect(find.byTooltip('https://github.com/d73/d8sleep'), findsOneWidget);
+    expect(
+      tester.getCenter(find.text('GitHub')).dx,
+      greaterThan(tester.getCenter(find.text('Version 0.12')).dx),
+    );
+    Brightness current() =>
+        Theme.of(tester.element(find.text('Display mode'))).brightness;
+    expect(current(), Brightness.dark);
+    platform.platformBrightnessTestValue = Brightness.light;
+    await tester.pumpAndSettle();
+    expect(current(), Brightness.light);
+    for (final mode in ['Night', 'Day', 'System']) {
+      await tester.tap(find.text(mode));
+      await tester.pumpAndSettle();
+      expect(current(), mode == 'Night' ? Brightness.dark : Brightness.light);
+    }
+    platform.platformBrightnessTestValue = Brightness.dark;
+    await tester.pumpAndSettle();
+    expect(current(), Brightness.dark);
+    await tester.pumpWidget(const SizedBox());
   });
   test('JSONC preserves comment markers inside strings', () {
     expect(
@@ -452,6 +510,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Live'), findsOneWidget);
     fake.offlinePath = '/v1/devices/pod';
+    await tester.tap(find.text('Status'));
+    await tester.pumpAndSettle();
     await tester.ensureVisible(find.byTooltip('Refresh Pod'));
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Refresh Pod'));
@@ -572,7 +632,7 @@ void main() {
       expect(find.text('Left'), findsNothing);
       expect(find.text('Right'), findsNothing);
       expect(find.text('test-1.0'), findsOneWidget);
-      expect(find.textContaining('Last updated at'), findsOneWidget);
+      expect(find.textContaining('Last updated at'), findsNothing);
       expect(find.text('Pod 1'), findsNothing);
       await tap('Charts');
       expect(find.text('7h 0m'), findsNothing);
@@ -585,10 +645,11 @@ void main() {
       await tap('Settings');
       expect(find.text('Sign out when idle'), findsOneWidget);
       await tap('°F');
+      await tester.ensureVisible(find.byTooltip('Teal'));
+      await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('Teal'));
       await tester.pumpAndSettle();
-      await tester.tap(find.byIcon(Icons.light_mode_outlined));
-      await tester.pumpAndSettle();
+      await tap('Day');
       tester.view.physicalSize = const Size(1200, 800);
       await tester.pumpAndSettle();
       await tap('Pod Test Controls');
@@ -604,6 +665,7 @@ void main() {
       );
       expect(find.byType(Drawer), findsNothing);
       expect(store.saved?.refresh, 'fixture-refresh');
+      await tap('Settings');
       await tap('Sign out');
       expect(store.saved, isNull);
       expect(find.text('Sign in to Eight Sleep'), findsOneWidget);

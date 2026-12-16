@@ -1,7 +1,7 @@
 name: d8sleep
 description: Cross-platform temperature controls for Eight Sleep.
 publish_to: none
-version: 0.11.0+12
+version: 0.12.0+12
 
 environment:
   sdk: ^3.10.0
@@ -12,6 +12,7 @@ dependencies:
     sdk: flutter
   http: ^1.7.0
   crypto: ^3.0.8
+  url_launcher: ^6.3.2
 
 dev_dependencies:
   flutter_lints: ^6.0.0
@@ -20,3 +21,5 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/github.png

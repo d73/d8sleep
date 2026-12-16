@@ -1,3 +1,4 @@
+import 'package:url_launcher/url_launcher.dart';
 import 'session_charts.dart';
 import 'login_store.dart';
 import 'dart:convert';
@@ -36,11 +37,26 @@ class SleepApp extends StatefulWidget {
   State<SleepApp> createState() => _SleepAppState();
 }
 
+const displayModes = {
+  'System': ThemeMode.system,
+  'Day': ThemeMode.light,
+  'Night': ThemeMode.dark,
+};
+
+String savedDisplayMode(Map prefs) {
+  final mode = prefs['displayMode'];
+  if (mode is String && displayModes.containsKey(mode)) return mode;
+  return switch (prefs['day']) {
+    true => 'Day',
+    false => 'Night',
+    _ => 'System',
+  };
+}
+
 class _SleepAppState extends State<SleepApp> {
-  bool day = false;
+  ThemeMode mode = ThemeMode.system;
   Color accent = accents['Blue']!;
-  @override
-  Widget build(BuildContext context) {
+  ThemeData appTheme(bool day) {
     final scheme =
         ColorScheme.fromSeed(
           seedColor: accent,
@@ -57,21 +73,28 @@ class _SleepAppState extends State<SleepApp> {
               : const Color(0xffa9b0bd),
           outline: day ? const Color(0xffccd4e1) : const Color(0xff303645),
         );
+    return ThemeData(
+      colorScheme: scheme,
+      scaffoldBackgroundColor: day
+          ? const Color(0xfff0f3f9)
+          : const Color(0xff10141c),
+      dividerColor: scheme.outline,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
     return MaterialApp(
       title: 'd8sleep',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        colorScheme: scheme,
-        scaffoldBackgroundColor: day
-            ? const Color(0xfff0f3f9)
-            : const Color(0xff10141c),
-        dividerColor: scheme.outline,
-      ),
+      themeMode: mode,
+      theme: appTheme(true),
+      darkTheme: appTheme(false),
       home: Dashboard(
         loginStore: widget.loginStore,
         clientFactory: widget.clientFactory,
         onAccent: (c) => setState(() => accent = c),
-        onDay: (v) => setState(() => day = v),
+        onMode: (v) => setState(() => mode = v),
       ),
     );
   }
@@ -85,10 +108,10 @@ class Dashboard extends StatefulWidget {
     super.key,
     this.clientFactory,
     required this.onAccent,
-    required this.onDay,
+    required this.onMode,
   });
   final ValueChanged<Color> onAccent;
-  final ValueChanged<bool> onDay;
+  final ValueChanged<ThemeMode> onMode;
   @override
   State<Dashboard> createState() => _DashboardState();
 }
@@ -97,6 +120,7 @@ class _DashboardState extends State<Dashboard> {
   int selected = 0;
   int tab = 0;
   int idle = 0;
+  String displayMode = 'System';
   String unit = 'Off';
   Timer? idleTimer;
   late final store = widget.loginStore ?? LoginStore(appFolder);
@@ -132,11 +156,12 @@ class _DashboardState extends State<Dashboard> {
       if (['Off', '°C', '°F'].contains(prefs['unit'])) unit = prefs['unit'];
       final minutes = prefs['idle'];
       if (minutes is int && minutes >= 5 && minutes <= 1440) idle = minutes;
+      displayMode = savedDisplayMode(prefs);
       final accent = accents[prefs['color']];
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         if (accent != null) widget.onAccent(accent);
-        widget.onDay(prefs['day'] == true);
+        widget.onMode(displayModes[displayMode]!);
       });
     } on FileSystemException {
       return;
@@ -145,7 +170,7 @@ class _DashboardState extends State<Dashboard> {
     }
   }
 
-  void saveSettings({Color? accent, bool? light}) {
+  void saveSettings({Color? accent}) {
     final file = settingsFile;
     if (file == null) return;
     try {
@@ -160,7 +185,7 @@ class _DashboardState extends State<Dashboard> {
             (key) => accents[key] == (accent ?? colors.primary),
             orElse: () => 'Blue',
           ),
-          'day': light ?? day,
+          'displayMode': displayMode,
           'unit': unit,
           'idle': idle,
         }),
@@ -306,9 +331,51 @@ class _DashboardState extends State<Dashboard> {
     if (mounted && session == s && ok == true) await s.change(r, power: next);
   }
 
-  Widget account() {
+  static final repository = Uri.https('github.com', '/d73/d8sleep');
+
+  Future<void> openRepository() async {
+    try {
+      if (await launchUrl(repository, mode: LaunchMode.externalApplication)) {
+        return;
+      }
+    } catch (_) {
+      // Keep the address available if the system has no browser handler.
+    }
+    if (mounted) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: SelectableText(repository.toString())));
+    }
+  }
+
+  Widget settingsFooter() => Row(
+    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+    children: [
+      Flexible(
+        child: Text(
+          versionLabel,
+          style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
+        ),
+      ),
+      Tooltip(
+        message: repository.toString(),
+        child: TextButton.icon(
+          style: TextButton.styleFrom(foregroundColor: colors.onSurface),
+          icon: Image.asset(
+            'assets/github.png',
+            width: 18,
+            height: 18,
+            color: colors.onSurface,
+          ),
+          label: const Text('GitHub'),
+          onPressed: openRepository,
+        ),
+      ),
+    ],
+  );
+
+  Widget controlFeedback() {
     final s = session!;
-    final last = TimeOfDay.fromDateTime(s.checked).format(context);
     return Column(
       children: [
         if (s.busy) const LinearProgressIndicator(),
@@ -336,29 +403,7 @@ class _DashboardState extends State<Dashboard> {
               ),
             ],
           ),
-        ] else
-          Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              Text(
-                'Last updated at $last',
-                style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
-              ),
-              IconButton(
-                tooltip: 'Refresh Pod',
-                onPressed: s.busy || pending != null ? null : s.refresh,
-                icon: const Icon(Icons.refresh),
-              ),
-              TextButton(
-                onPressed: s.busy ? null : signOut,
-                child: Text(
-                  'Sign out',
-                  style: TextStyle(color: colors.onSurface),
-                ),
-              ),
-            ],
-          ),
+        ],
       ],
     );
   }
@@ -443,6 +488,24 @@ class _DashboardState extends State<Dashboard> {
                                         selected: tab == i,
                                         child: TextButton(
                                           style: TextButton.styleFrom(
+                                            side: BorderSide(
+                                              color: i == tab
+                                                  ? (day
+                                                        ? const Color(
+                                                            0xff1b426b,
+                                                          )
+                                                        : const Color(
+                                                            0xff96c6f8,
+                                                          ))
+                                                  : (day
+                                                        ? const Color(
+                                                            0xff788597,
+                                                          )
+                                                        : const Color(
+                                                            0xff74839a,
+                                                          )),
+                                              width: 1.2,
+                                            ),
                                             backgroundColor: i == tab
                                                 ? colors.primary
                                                 : colors.surfaceContainer,
@@ -542,8 +605,11 @@ class _DashboardState extends State<Dashboard> {
                                                 ),
                                                 Column(
                                                   children: [
-                                                    const Divider(height: 1),
-                                                    account(),
+                                                    controlFeedback(),
+                                                    if (tab == 4) ...[
+                                                      const Divider(height: 1),
+                                                      settingsFooter(),
+                                                    ],
                                                   ],
                                                 ),
                                               ],
@@ -775,6 +841,20 @@ class _DashboardState extends State<Dashboard> {
           ),
           value: value,
           activeTrackColor: colors.primary,
+          activeThumbColor: Colors.white,
+          inactiveThumbColor: day
+              ? const Color(0xff455469)
+              : const Color(0xffe0e7f2),
+          inactiveTrackColor: day
+              ? const Color(0xffdfe5ee)
+              : const Color(0xff384557),
+          trackOutlineColor: WidgetStateProperty.resolveWith(
+            (states) => states.contains(WidgetState.selected)
+                ? Colors.transparent
+                : day
+                ? const Color(0xff75849a)
+                : const Color(0xff8d9eb6),
+          ),
           onChanged: (v) {
             setState(() => setValue(v));
             saveSettings();
@@ -822,17 +902,7 @@ class _DashboardState extends State<Dashboard> {
                       : colors.onSurfaceVariant,
                 ),
                 onPressed: () => pick(label),
-                child: switch (label) {
-                  'Day' => const Icon(
-                    Icons.light_mode_outlined,
-                    semanticLabel: 'Day mode',
-                  ),
-                  'Night' => const Icon(
-                    Icons.nightlight_outlined,
-                    semanticLabel: 'Night mode',
-                  ),
-                  _ => Text(label),
-                },
+                child: Text(label),
               ),
             ),
         ],
@@ -889,9 +959,10 @@ class _DashboardState extends State<Dashboard> {
           ),
           row(
             'Display mode',
-            group(['Day', 'Night'], day ? 'Day' : 'Night', (v) {
-              widget.onDay(v == 'Day');
-              saveSettings(light: v == 'Day');
+            group(displayModes.keys.toList(), displayMode, (v) {
+              displayMode = v;
+              widget.onMode(displayModes[v]!);
+              saveSettings();
             }),
           ),
           toggle(
@@ -924,6 +995,14 @@ class _DashboardState extends State<Dashboard> {
                 if (n != null && n >= 5 && n <= 1440) changeIdle(n);
               },
             ),
+          row(
+            'Account',
+            OutlinedButton.icon(
+              onPressed: session!.busy ? null : signOut,
+              icon: const Icon(Icons.logout, size: 18),
+              label: const Text('Sign out'),
+            ),
+          ),
         ],
       ),
     );
@@ -944,7 +1023,11 @@ class _DashboardState extends State<Dashboard> {
 
     String? flag(dynamic v, [String yes = 'Yes', String no = 'No']) =>
         v is bool ? (v ? yes : no) : null;
-    Widget section(String heading, Map<String, String?> values) {
+    Widget section(
+      String heading,
+      Map<String, String?> values, {
+      bool refresh = false,
+    }) {
       final rows = values.entries
           .where((e) => e.value != null && e.value!.isNotEmpty)
           .toList();
@@ -959,9 +1042,24 @@ class _DashboardState extends State<Dashboard> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              heading,
-              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 16),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    heading,
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w600,
+                      fontSize: 16,
+                    ),
+                  ),
+                ),
+                if (refresh)
+                  IconButton(
+                    tooltip: 'Refresh Pod',
+                    onPressed: session!.busy ? null : session!.refresh,
+                    icon: const Icon(Icons.refresh),
+                  ),
+              ],
             ),
             const SizedBox(height: 10),
             LayoutBuilder(
@@ -1022,7 +1120,7 @@ class _DashboardState extends State<Dashboard> {
           'Priming': flag(info['priming'], 'In progress', 'Not running'),
           'Needs priming': flag(info['needsPriming']),
           'Last primed': stamp('lastPrime'),
-        }),
+        }, refresh: true),
         section('Connectivity & firmware', {
           'Connection': session!.error != null
               ? 'Stale'

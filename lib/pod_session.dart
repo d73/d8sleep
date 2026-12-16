@@ -15,7 +15,6 @@ class PodSession extends ChangeNotifier {
   bool busy = false;
   bool _disposed = false;
   String? error;
-  DateTime checked = DateTime.now();
   bool get canChange => !busy && error == null && pod.online != false;
 
   Future<({List<Night> nights, String? warning})> history(
@@ -60,7 +59,6 @@ class PodSession extends ChangeNotifier {
     notifyListeners();
     try {
       _pod = await action();
-      checked = DateTime.now();
       error = null;
     } on PodError catch (e) {
       error = e.message;

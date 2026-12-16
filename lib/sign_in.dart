@@ -5,6 +5,8 @@ import 'package:material_ui/material_ui.dart';
 import 'eight_api.dart';
 import 'pod_session.dart';
 
+const versionLabel = 'Version 0.12';
+
 class SignInPage extends StatefulWidget {
   const SignInPage({
     super.key,
@@ -174,7 +176,7 @@ class _SignInPageState extends State<SignInPage> {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  'Version 0.11',
+                  versionLabel,
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
                 const SizedBox(height: 20),

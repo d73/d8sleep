@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 import 'package:flutter/services.dart';
+import 'package:flutter/rendering.dart' show RenderAbstractViewport;
 import 'package:material_ui/material_ui.dart';
 import 'history.dart';
 
@@ -162,6 +163,28 @@ class Timeline extends StatefulWidget {
 class _TimelineState extends State<Timeline> {
   final focus = FocusNode();
   int? cursor;
+  double plotHeight = 180;
+
+  // The panel scrolls on small displays. Measure the actual wrapped chips,
+  // selector and caption so the plot fills the rest of the viewport.
+  void fitPlot(Duration _) {
+    if (!mounted) return;
+    final box = context.findRenderObject() as RenderBox;
+    final viewport = RenderAbstractViewport.of(box);
+    final position = Scrollable.of(context).position;
+    final top = viewport.getOffsetToReveal(box, 0).offset;
+    final caption = box.size.height - plotHeight;
+    // Leave the panel's bottom padding and space for a second readout line.
+    final available =
+        position.viewportDimension -
+        top -
+        caption -
+        22 -
+        (cursor == null ? 18 : 0);
+    final height = math.max(130.0, available.floorToDouble());
+    if ((height - plotHeight).abs() >= 1) setState(() => plotHeight = height);
+  }
+
   @override
   void dispose() {
     focus.dispose();
@@ -170,6 +193,8 @@ class _TimelineState extends State<Timeline> {
 
   @override
   Widget build(BuildContext context) {
+    MediaQuery.sizeOf(context);
+    WidgetsBinding.instance.addPostFrameCallback(fitPlot);
     final lines = widget.series;
     final times = {
       for (final line in lines)
@@ -234,13 +259,7 @@ class _TimelineState extends State<Timeline> {
                     label:
                         'Session chart. Use left and right arrow keys to inspect readings.',
                     child: CustomPaint(
-                      size: Size(
-                        c.maxWidth,
-                        (MediaQuery.sizeOf(context).height - 496).clamp(
-                          130.0,
-                          210.0,
-                        ),
-                      ),
+                      size: Size(c.maxWidth, plotHeight),
                       painter: _Plot(
                         lines,
                         widget.prefs,

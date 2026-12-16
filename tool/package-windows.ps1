@@ -16,7 +16,7 @@ if (!$Redist) {
 }
 if (!$Redist) { throw 'Specify the MSVC x64 CRT directory with -Redist.' }
 $required = @('d8sleep.exe', 'runtime/flutter_windows.dll', 'runtime/d8sleep_core.dll',
-    'runtime/app.so', 'runtime/icudtl.dat', 'runtime/flutter_assets/AssetManifest.bin')
+    'runtime/url_launcher_windows_plugin.dll', 'runtime/app.so', 'runtime/icudtl.dat', 'runtime/flutter_assets/AssetManifest.bin')
 $stage = Join-Path $root "build/packages/$Release"
 if (Test-Path -LiteralPath $stage) { throw 'Staging folder already exists.' }
 New-Item -ItemType Directory -Path "$stage/data", "$stage/runtime" | Out-Null
