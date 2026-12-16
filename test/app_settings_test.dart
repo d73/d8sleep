@@ -66,4 +66,19 @@ void main() {
     settings.setUnit('°C');
     expect(settings.problem, isNull);
   });
+
+  test('display preferences migrate from day flags and default to System', () {
+    expect(savedDisplayMode({}), 'System');
+    expect(savedDisplayMode({'day': true}), 'Day');
+    expect(savedDisplayMode({'day': false}), 'Night');
+    expect(savedDisplayMode({'day': false, 'displayMode': 'System'}), 'System');
+  });
+  test('JSONC preserves comment markers inside strings', () {
+    expect(
+      decodeConfig(
+        '{"name":"a//b",/*comment*/"stayLoggedIn":false}//tail',
+      )['stayLoggedIn'],
+      isFalse,
+    );
+  });
 }
