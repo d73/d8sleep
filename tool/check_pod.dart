@@ -1,6 +1,7 @@
-import 'package:d8sleep/history.dart';
+import 'package:d8sleep/services/history_store.dart';
+import 'package:d8sleep/models/night.dart';
 import 'dart:io';
-import 'package:d8sleep/eight_api.dart';
+import 'package:d8sleep/services/eight_api.dart';
 import 'package:http/http.dart' as http;
 
 // Opt-in read-only local check. No account identifiers or response bodies in logs.
@@ -32,7 +33,7 @@ Future<void> main(List<String> args) async {
     for (var i = 0; i < count; i++) {
       final pod = await api.read(i);
       for (final s in pod.sides) {
-        final archive = await s.archive();
+        final archive = await HistoryStore.none.archive(s);
         if (args.contains('--sessions')) {
           final recent = await api.intervals(s);
           final combined = combineNights(archive, recent);

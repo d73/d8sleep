@@ -2,7 +2,7 @@ import 'dart:math' as math;
 import 'package:flutter/services.dart';
 import 'package:flutter/rendering.dart' show RenderAbstractViewport;
 import 'package:material_ui/material_ui.dart';
-import 'history.dart';
+import '../models/night.dart';
 
 const metrics = {
   'heartRate': ('Heart Rate', 'HR', 'bpm'),

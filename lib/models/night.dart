@@ -1,25 +1,8 @@
 import 'dart:convert';
-import 'dart:io';
 import 'package:crypto/crypto.dart';
 
 typedef RecordMap = Map<String, dynamic>;
-
-Directory? appFolder;
-Directory? portableSource;
-String? storageNotice;
-
 typedef HistoryWarning = void Function(String message);
-
-Directory? get localFolder {
-  final base = Platform.environment['LOCALAPPDATA'];
-  if (Platform.environment.containsKey('FLUTTER_TEST') ||
-      !Platform.isWindows ||
-      base == null ||
-      base.isEmpty) {
-    return null;
-  }
-  return Directory('$base/d8sleep');
-}
 
 class Night {
   Night(this.interval, this.start, this.score);
@@ -57,39 +40,6 @@ String archiveKey(String user, String identity) {
       )
       .join();
   return sha256.convert(utf8.encode(ascii)).toString();
-}
-
-Future<List<Night>> archivedNights(
-  Directory? directory,
-  String side,
-  String user, {
-  HistoryWarning? warn,
-}) async {
-  if (directory == null || !await directory.exists()) return [];
-  final result = <String, Night>{};
-  await for (final file in directory.list(followLinks: false)) {
-    if (file is! File) continue;
-    final name = file.uri.pathSegments.last;
-    if (!name.startsWith('$side-') || !name.endsWith('.json')) continue;
-    try {
-      final record = jsonDecode(await file.readAsString());
-      if (record is! RecordMap || record['side'] != side) continue;
-      final night = Night.parse(record['interval'], record['score']);
-      if (night == null) {
-        warn?.call('Some local sessions have invalid timestamps or data.');
-        continue;
-      }
-      if (!name.endsWith('-${archiveKey(user, night.identity)}.json')) {
-        continue;
-      }
-      result[night.identity] = night;
-    } on FormatException {
-      warn?.call('Some local sessions could not be decoded.');
-    } on FileSystemException {
-      warn?.call('Some local sessions could not be read.');
-    }
-  }
-  return result.values.toList();
 }
 
 List<Night> combineNights(List<Night> archived, List<Night> recent) {

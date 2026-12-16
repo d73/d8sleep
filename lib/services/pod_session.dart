@@ -1,4 +1,6 @@
-import 'history.dart';
+import 'history_store.dart';
+import '../models/night.dart';
+import '../models/pod.dart';
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 
@@ -7,7 +9,13 @@ import 'eight_api.dart';
 /// Owns one signed-in session. A failed read leaves the last snapshot visible
 /// but disables writes until the user explicitly refreshes it.
 class PodSession extends ChangeNotifier {
-  PodSession(this._api, this.number, this._pod);
+  PodSession(
+    this._api,
+    this.number,
+    this._pod, {
+    this.archive = HistoryStore.none,
+  });
+  final HistoryStore archive;
   final EightApi _api;
   final int number;
   Pod _pod;
@@ -27,7 +35,7 @@ class PodSession extends ChangeNotifier {
     var archived = <Night>[];
     var recent = <Night>[];
     try {
-      archived = await reading.archive(warn: warnings.add);
+      archived = await archive.archive(reading, warn: warnings.add);
     } catch (_) {
       warnings.add('Local history unavailable.');
     }

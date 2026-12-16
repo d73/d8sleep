@@ -1,9 +1,9 @@
 import 'package:material_ui/material_ui.dart';
 
-import 'eight_api.dart';
-import 'history.dart';
-import 'session_charts.dart';
-import 'pod_session.dart';
+import '../models/night.dart';
+import '../models/pod.dart';
+import '../widgets/session_charts.dart';
+import '../services/pod_session.dart';
 
 class SessionsTab extends StatefulWidget {
   const SessionsTab({

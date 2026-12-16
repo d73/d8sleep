@@ -1,4 +1,5 @@
-import 'history.dart';
+import '../models/night.dart';
+import '../models/pod.dart';
 import 'dart:io';
 import 'dart:async';
 import 'dart:convert';
@@ -17,79 +18,12 @@ class PodError implements Exception {
   String toString() => message;
 }
 
-typedef Json = Map<String, dynamic>;
 const _invalid = PodError('Unexpected Eight Sleep response.');
 String _id(dynamic id) {
   if (id is! String && id is! int) throw _invalid;
   final text = id.toString();
   if (text.trim().isEmpty || text == '.' || text == '..') throw _invalid;
   return Uri.encodeComponent(text);
-}
-
-class Reading {
-  const Reading(this.name, this._user, this.mode, this.target, this.current);
-  final String name, _user;
-  final String? mode;
-  final num? target, current;
-  String get historyKey => archiveKey(_user, name);
-  Future<List<Night>> archive({HistoryWarning? warn}) async {
-    final user = Uri.decodeComponent(_user);
-    final folders = [
-      if (localFolder case final Directory legacy)
-        Directory('${legacy.path}/sessions'),
-      for (final root in [portableSource, appFolder].whereType<Directory>())
-        Directory('${root.path}/data'),
-    ];
-    var nights = <Night>[];
-    for (final folder in folders) {
-      try {
-        final records = await archivedNights(
-          folder,
-          name.toLowerCase(),
-          user,
-          warn: warn,
-        );
-        nights = combineNights(nights, records);
-      } on FileSystemException {
-        warn?.call('Local history unavailable.');
-      }
-    }
-    return nights;
-  }
-
-  bool? get power => mode == null ? null : mode != 'off';
-
-  factory Reading.parse(String side, String user, Json data) {
-    num? level(dynamic value) =>
-        value is num && value >= -100 && value <= 100 ? value / 10 : null;
-    final state = data['currentState'];
-    final mode = state is Json ? state['type'] : null;
-    return Reading(
-      side,
-      user,
-      mode is String && mode.isNotEmpty ? mode : null,
-      level(data['currentLevel']),
-      level(data['currentDeviceLevel']),
-    );
-  }
-}
-
-class Pod {
-  const Pod(
-    this._id,
-    this.model,
-    this.sides,
-    this.online,
-    this.water, {
-    this.label,
-    this.details = const {},
-  });
-  final String? label;
-  String get name => label ?? model;
-  final Json details;
-  final String _id, model;
-  final List<Reading> sides;
-  final bool? online, water;
 }
 
 class EightApi {
@@ -350,7 +284,7 @@ class EightApi {
   Future<List<Night>> intervals(Reading reading, {HistoryWarning? warn}) async {
     final data = await _request(
       'GET',
-      '$_client/users/${reading._user}/intervals',
+      '$_client/users/${reading.userPath}/intervals',
     );
     final items = data['intervals'];
     if (items is! List) throw _invalid;
@@ -365,7 +299,7 @@ class EightApi {
     final selected = nights.take(14);
     final zone = selected.first.interval['timezone'];
     String day(DateTime d) => d.toIso8601String().substring(0, 10);
-    final uri = Uri.parse('$_client/users/${reading._user}/trends').replace(
+    final uri = Uri.parse('$_client/users/${reading.userPath}/trends').replace(
       queryParameters: {
         'tz': zone is String && zone.isNotEmpty ? zone : 'UTC',
         'from': day(selected.last.start.subtract(const Duration(days: 1))),
@@ -410,9 +344,9 @@ class EightApi {
     }
     final fresh = await read(index);
     final match = fresh.sides
-        .where((s) => s.name == side.name && s._user == side._user)
+        .where((s) => s.name == side.name && s.userPath == side.userPath)
         .firstOrNull;
-    if (fresh._id != previous._id ||
+    if (fresh.id != previous.id ||
         fresh.online == false ||
         match == null ||
         match.power == null ||
@@ -426,7 +360,7 @@ class EightApi {
     try {
       await _request(
         'PUT',
-        '$_app/users/${match._user}/temperature',
+        '$_app/users/${match.userPath}/temperature',
         power != null
             ? {
                 'currentState': {'type': power ? 'smart' : 'off'},
@@ -435,7 +369,7 @@ class EightApi {
       );
       final updated = await read(index);
       final actual = updated.sides
-          .where((s) => s.name == side.name && s._user == side._user)
+          .where((s) => s.name == side.name && s.userPath == side.userPath)
           .firstOrNull;
       if (actual != null &&
           (power != null ? actual.power == power : actual.target == level)) {

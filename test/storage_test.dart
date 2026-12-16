@@ -1,7 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
-import 'package:d8sleep/history.dart';
-import 'package:d8sleep/login_store.dart';
+import 'package:d8sleep/models/night.dart';
+import 'package:d8sleep/services/storage.dart';
+import 'package:d8sleep/services/login_store.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -27,9 +28,6 @@ void main() {
   tearDown(() async {
     messenger.setMockMethodCallHandler(channel, null);
     await folder.delete(recursive: true);
-    appFolder = null;
-    portableSource = null;
-    storageNotice = null;
   });
   test(
     'day 30 waits for the next saved sign-in, even during rotation',
@@ -109,19 +107,28 @@ void main() {
     'portable storage is preferred and read-only installs use a separate writable location',
     () async {
       final local = Directory('${folder.path}/local');
-      await selectStorage(folder, local);
-      expect(appFolder, folder);
-      expect(storageNotice, isNull);
-      await selectStorage(
+      final normal = await Storage.select(folder, local);
+      expect(normal.folder, folder);
+      expect(normal.notice, isNull);
+      final fallback = await Storage.select(
         folder,
         local,
         writable: (dir) async => dir != folder,
       );
-      expect(appFolder!.path, startsWith(local.path));
-      expect(portableSource, folder);
-      expect(storageNotice, contains('Read-only'));
-      await selectStorage(folder, null, writable: (_) async => false);
-      expect(storageNotice, contains('read-only'));
+      expect(fallback.folder!.path, startsWith(local.path));
+      expect(fallback.portableSource, folder);
+      expect(fallback.notice, contains('Read-only'));
+      expect(fallback.configFile!.path, startsWith(local.path));
+      expect(
+        fallback.historyFolders.map((d) => d.path),
+        containsAll(['${folder.path}/data', '${fallback.folder!.path}/data']),
+      );
+      final readOnly = await Storage.select(
+        folder,
+        null,
+        writable: (_) async => false,
+      );
+      expect(readOnly.notice, contains('read-only'));
     },
   );
   test('timestamps with an offset or no zone are kept and normalized', () {

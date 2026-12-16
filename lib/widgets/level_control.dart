@@ -1,6 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
-import 'side_settings.dart';
+import '../models/side_settings.dart';
 
 String signed(num value) {
   final text = value == value.round()
