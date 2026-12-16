@@ -122,8 +122,8 @@ class _DashboardState extends State<Dashboard> {
   int idle = 0;
   String displayMode = 'System';
   String unit = 'Off';
-  Timer? idleTimer, expiryTimer;
-  bool locked = false;
+  Timer? idleTimer;
+  bool idleSignedOut = false;
   late final store = widget.loginStore ?? LoginStore(appFolder);
   bool stay = true;
   bool confirmPower = true;
@@ -137,26 +137,13 @@ class _DashboardState extends State<Dashboard> {
   @override
   void initState() {
     super.initState();
-    if (store.folder != null) {
-      expiryTimer = Timer.periodic(const Duration(minutes: 1), (_) async {
-        try {
-          await store.expireIfDue();
-        } on Exception {
-          if (mounted) {
-            setState(
-              () => settingsProblem = 'Could not check the saved login expiry.',
-            );
-          }
-        }
-      });
-    }
     final file = settingsFile;
     if (file == null || !file.existsSync()) return;
     try {
       final prefs = decodeConfig(file.readAsStringSync());
       if (prefs is! Map) return;
       stay = prefs['stayLoggedIn'] != false;
-      locked = prefs['idleLocked'] == true;
+      idleSignedOut = prefs['idleLocked'] == true;
       confirmPower = prefs['confirmPower'] != false;
       confirmTemperature = prefs['confirmTemperature'] != false;
       chartPrefs.load(prefs['charts']);
@@ -186,7 +173,6 @@ class _DashboardState extends State<Dashboard> {
       file.writeAsStringSync(
         const JsonEncoder.withIndent('  ').convert({
           'stayLoggedIn': stay,
-          if (locked) 'idleLocked': true,
           'confirmPower': confirmPower,
           'confirmTemperature': confirmTemperature,
           'charts': chartPrefs.toJson(),
@@ -218,12 +204,8 @@ class _DashboardState extends State<Dashboard> {
     idleTimer = Timer(Duration(minutes: idle), () {
       if (!mounted || session == null) return;
       Navigator.of(context).popUntil((route) => route.isFirst);
-      setState(() {
-        locked = true;
-        restore = false;
-        disconnect();
-      });
-      saveSettings();
+      idleSignedOut = true;
+      signOut();
     });
   }
 
@@ -262,8 +244,8 @@ class _DashboardState extends State<Dashboard> {
   String selectedName = 'Left';
 
   void connected(PodSession result) {
-    if (locked) {
-      locked = false;
+    if (idleSignedOut) {
+      idleSignedOut = false;
       saveSettings();
     }
     session = result..addListener(sync);
@@ -319,7 +301,6 @@ class _DashboardState extends State<Dashboard> {
 
   @override
   void dispose() {
-    expiryTimer?.cancel();
     disconnect();
     super.dispose();
   }
@@ -445,7 +426,7 @@ class _DashboardState extends State<Dashboard> {
       return SignInPage(
         store: store,
         restore: restore,
-        locked: locked,
+        idleSignedOut: idleSignedOut,
         stay: stay,
         onStay: (value) {
           setState(() => stay = value);

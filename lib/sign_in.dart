@@ -6,7 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'eight_api.dart';
 import 'pod_session.dart';
 
-const versionLabel = 'Version 0.13';
+const versionLabel = 'Version 0.14';
 
 class SignInPage extends StatefulWidget {
   const SignInPage({
@@ -15,14 +15,14 @@ class SignInPage extends StatefulWidget {
     required this.store,
     required this.restore,
     required this.stay,
-    required this.locked,
+    required this.idleSignedOut,
     required this.onStay,
     required this.onConnected,
   });
   final http.Client Function()? clientFactory;
   final LoginStore store;
   final bool restore, stay;
-  final bool locked;
+  final bool idleSignedOut;
   final ValueChanged<bool> onStay;
   final ValueChanged<PodSession> onConnected;
   @override
@@ -58,6 +58,11 @@ class _SignInPageState extends State<SignInPage> {
   Future<void> restoreLogin() async {
     final firstFrame = Future<void>.delayed(const Duration(milliseconds: 350));
     try {
+      if (!widget.stay || widget.idleSignedOut) {
+        // Discard records left by older versions after idle or opt-out.
+        await clearSavedLogin();
+        return;
+      }
       final login = await widget.store.read();
       if (!mounted) return;
       if (login == null) {
@@ -66,7 +71,6 @@ class _SignInPageState extends State<SignInPage> {
         }
         return;
       }
-      if (!widget.stay || widget.locked) return;
       hasSavedLogin = true;
       final store = widget.store;
       api.onRotation = (token) =>
@@ -98,6 +102,25 @@ class _SignInPageState extends State<SignInPage> {
       await firstFrame;
       if (mounted && !transferred) setState(() => loading = false);
     }
+  }
+
+  Future<void> clearSavedLogin() async {
+    hasSavedLogin = false;
+    api.onRotation = null;
+    try {
+      await widget.store.clear();
+    } catch (_) {
+      error = 'Could not delete the saved login. Check folder permissions.';
+    }
+  }
+
+  Future<void> changeStay(bool? value) async {
+    if (busy || value == null) return;
+    widget.onStay(value);
+    if (value) return;
+    setState(() => busy = true);
+    await clearSavedLogin();
+    if (mounted) setState(() => busy = false);
   }
 
   void retrySavedLogin() {
@@ -214,7 +237,7 @@ class _SignInPageState extends State<SignInPage> {
                       children: [
                         if (storageNotice != null)
                           SelectableText(storageNotice!),
-                        if (widget.locked)
+                        if (widget.idleSignedOut)
                           const Text(
                             'Signed out after inactivity. Please sign in again.',
                           ),
@@ -250,11 +273,7 @@ class _SignInPageState extends State<SignInPage> {
                             controlAffinity: ListTileControlAffinity.leading,
                             title: const Text('Stay logged in'),
                             value: widget.stay,
-                            onChanged: busy
-                                ? null
-                                : (value) {
-                                    widget.onStay(value!);
-                                  },
+                            onChanged: busy ? null : changeStay,
                           ),
                         ] else if (devices > 1) ...[
                           const Text(
@@ -293,7 +312,7 @@ class _SignInPageState extends State<SignInPage> {
                     ),
                   ),
                   actions: [
-                    if (hasSavedLogin && widget.stay && !widget.locked)
+                    if (hasSavedLogin && widget.stay && !widget.idleSignedOut)
                       TextButton(
                         onPressed: busy ? null : retrySavedLogin,
                         child: const Text('Retry saved login'),

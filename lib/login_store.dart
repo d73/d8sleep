@@ -67,8 +67,11 @@ class LoginStore {
   final Directory? folder;
   File get _file => File('${folder!.path}/data/session.enc');
 
-  Future<SavedLogin?> read() async {
+  Future<SavedLogin?> read() => _serialize(_read);
+
+  Future<SavedLogin?> _read() async {
     expired = false;
+    _lastSignIn = null;
     if (folder == null || !await _file.exists()) return null;
     final bytes = await _channel.invokeMethod<Uint8List>(
       'open',
@@ -90,7 +93,7 @@ class LoginStore {
     if (last == null || !last.isUtc) throw const FormatException();
     if (_clock().toUtc().difference(last) >= maxAge) {
       expired = true;
-      await clear();
+      await _removeFiles();
       return null;
     }
     _lastSignIn = last;
@@ -101,18 +104,17 @@ class LoginStore {
   }
 
   Future<void> _queue = Future.value();
-  Future<void> _serialize(Future<void> Function() action) {
-    final next = _queue.then((_) => action());
-    _queue = next.catchError((Object _) {});
+  Future<T> _serialize<T>(Future<T> Function() action) {
+    final next = _queue.then<T>((_) => action());
+    _queue = next.then<void>((_) {}, onError: (Object _) {});
     return next;
   }
 
   Future<void> save(SavedLogin login, {bool rotation = false}) =>
       _serialize(() async {
         if (folder == null) throw StateError('No secure storage');
-        final now = _clock().toUtc();
-        final last = rotation ? _lastSignIn : now;
-        if (last == null || now.difference(last) >= maxAge) return;
+        final last = rotation ? _lastSignIn : _clock().toUtc();
+        if (last == null) return;
         final data = utf8.encode(
           jsonEncode({
             'refresh': login.refresh,
@@ -129,13 +131,6 @@ class LoginStore {
         _lastSignIn = last;
         expired = false;
       });
-
-  Future<void> expireIfDue() async {
-    final last = _lastSignIn;
-    if (last == null || _clock().toUtc().difference(last) < maxAge) return;
-    // Recheck the file because another app window may have signed in.
-    await read();
-  }
 
   Future<void> clear() => _serialize(_removeFiles);
   Future<void> _removeFiles() async {

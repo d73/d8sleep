@@ -32,6 +32,29 @@ void main() {
     storageNotice = null;
   });
   test(
+    'day 30 waits for the next saved sign-in, even during rotation',
+    () async {
+      var opens = 0;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'open') opens++;
+        return call.arguments as Uint8List;
+      });
+      final store = open();
+      await store.save(login);
+      now = now.add(const Duration(days: 31));
+      await store.save((
+        refresh: 'rotated',
+        device: login.device,
+      ), rotation: true);
+      expect(opens, 0);
+      expect(file.existsSync(), isTrue);
+      expect(await store.read(), isNull);
+      expect(opens, 1);
+      expect(store.expired, isTrue);
+      expect(file.existsSync(), isFalse);
+    },
+  );
+  test(
     'expiry is inclusive at 30 days and rotation does not extend it',
     () async {
       final store = open();
@@ -47,7 +70,7 @@ void main() {
     },
   );
   test(
-    'successful sign-in restarts expiry and an older window respects it',
+    'successful sign-in restarts expiry and expiry prevents late rotation',
     () async {
       final first = open();
       await first.save(login);
@@ -55,10 +78,9 @@ void main() {
       final second = open();
       await second.save(login);
       now = now.add(const Duration(days: 5));
-      await first.expireIfDue();
       expect(await open().read(), login);
       now = now.add(const Duration(days: 25));
-      await second.expireIfDue();
+      expect(await second.read(), isNull);
       expect(file.existsSync(), isFalse);
       await second.save(login, rotation: true);
       expect(file.existsSync(), isFalse);

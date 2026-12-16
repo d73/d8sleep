@@ -234,7 +234,7 @@ void main() {
       await tester.pumpWidget(
         SleepApp(clientFactory: () => fake.client, loginStore: store),
       );
-      expect(find.text('Version 0.13'), findsOneWidget);
+      expect(find.text('Version 0.14'), findsOneWidget);
       await tester.pumpAndSettle();
       Future<void> tap(String text) async {
         await tester.tap(find.text(text));
@@ -424,7 +424,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Settings'));
     await tester.pumpAndSettle();
-    expect(find.text('Version 0.13'), findsOneWidget);
+    expect(find.text('Version 0.14'), findsOneWidget);
     expect(
       tester.getCenter(find.text('Account')).dy,
       greaterThan(tester.getCenter(find.text('Sign out when idle')).dy),
@@ -432,7 +432,7 @@ void main() {
     expect(find.byTooltip('https://github.com/d73/d8sleep'), findsOneWidget);
     expect(
       tester.getCenter(find.text('GitHub')).dx,
-      greaterThan(tester.getCenter(find.text('Version 0.13')).dx),
+      greaterThan(tester.getCenter(find.text('Version 0.14')).dx),
     );
     Brightness current() =>
         Theme.of(tester.element(find.text('Display mode'))).brightness;
@@ -617,7 +617,7 @@ void main() {
       },
     );
     testWidgets(
-      'rejected login $code and opting out keep the encrypted record',
+      'rejected login $code preserves the token until explicit opt-out',
       (tester) async {
         final fake = FakePod()..authRejection = code;
         const saved = (refresh: 'fixture-refresh', device: 'pod');
@@ -628,8 +628,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(store.saved, saved);
         expect(fake.clientPairs.length, 1);
-        await tester.tap(find.text('Stay logged in'));
-        await tester.pumpAndSettle();
+
         await tester.enterText(
           find.byType(TextField).first,
           'test@example.com',
@@ -639,6 +638,19 @@ void main() {
         await tester.pumpAndSettle();
         expect(store.saved, saved);
         expect(fake.clientPairs.length, 2);
+        await tester.tap(find.text('Stay logged in'));
+        await tester.pumpAndSettle();
+        expect(store.saved, isNull);
+        fake.authRejection = null;
+        await tester.enterText(
+          find.byType(TextField).first,
+          'other@example.com',
+        );
+        await tester.enterText(find.byType(TextField).last, 'test');
+        await tester.tap(find.text('Sign in'));
+        await tester.pumpAndSettle();
+        expect(find.text('Settings'), findsOneWidget);
+        expect(store.saved, isNull);
         expect(fake.writes, 0);
         await tester.pumpWidget(const SizedBox());
       },
@@ -675,7 +687,7 @@ void main() {
       expect(history.warning, contains('invalid timestamps'));
     },
   );
-  testWidgets('idle lock requires another sign-in but preserves the token', (
+  testWidgets('idle timeout signs out and deletes the saved login', (
     tester,
   ) async {
     final fake = FakePod();
@@ -695,7 +707,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('Signed out after inactivity'), findsOneWidget);
     expect(find.text('Retry saved login'), findsNothing);
-    expect(store.saved?.refresh, 'rotated');
+    expect(store.saved, isNull);
     await tester.pumpWidget(const SizedBox());
   });
   test('redirects fail without exposing the response', () async {
