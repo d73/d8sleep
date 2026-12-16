@@ -4,7 +4,7 @@ A Flutter app for controlling the two sides of an Eight Sleep Pod. Windows is th
 
 ## Current status
 
-The dashboard runs in **demo mode**. Each side has its own power switch and target level from −10 to +10. Switching a side off preserves its target. Restarting the app resets both sides. The app does not sign in, read your sleep history or send commands to a Pod.
+The dashboard runs in **demo mode**. Choose Left or Right to control that side. The ring and slider show the target from −10 to +10. The smaller marker and “Currently at” label show a fixed sample level. Open the gear for accent colors, estimated degrees and day or night mode. Switching a side off preserves its target. Restarting the app resets both sides. The app does not sign in, read your sleep history or send commands to a Pod.
 
 The previous Python and web application is preserved on the `obsolete` branch. Its local settings, credentials and history are separate from this app.
 
