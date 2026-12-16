@@ -21,7 +21,7 @@ void main() {
     expect(settings.problem, isNull);
   });
 
-  test('changes are saved, notified and reloaded', () {
+  test('changes are saved, notified and reloaded', () async {
     final settings = AppSettings(file);
     var notified = 0;
     settings.addListener(() => notified++);
@@ -34,6 +34,7 @@ void main() {
       ..setConfirmPower(false)
       ..setConfirmTemperature(false);
     expect(notified, 7);
+    await settings.pendingWrites;
     final loaded = AppSettings(file);
     expect(loaded.stayLoggedIn, isFalse);
     expect(loaded.idleMinutes, 15);
@@ -43,6 +44,25 @@ void main() {
     expect(loaded.confirmPower, isFalse);
     expect(loaded.confirmTemperature, isFalse);
   });
+
+  test(
+    'failed temporary write preserves the previous settings and recovers',
+    () async {
+      final settings = AppSettings(file);
+      settings.setUnit('°C');
+      await settings.pendingWrites;
+      final blocked = await Directory('${file.path}.tmp').create();
+      settings.setUnit('°F');
+      await settings.pendingWrites;
+      expect(settings.problem, contains('Could not save'));
+      expect(AppSettings(file).unit, '°C');
+      await blocked.delete();
+      await settings.save();
+      expect(settings.problem, isNull);
+      expect(AppSettings(file).unit, '°F');
+      expect(File(blocked.path).existsSync(), isFalse);
+    },
+  );
 
   test('comments are allowed and bad values fall back to defaults', () {
     file.writeAsStringSync('''
@@ -59,11 +79,12 @@ void main() {
     expect(settings.problem, isNull);
   });
 
-  test('an invalid file reports a problem and a save clears it', () {
+  test('an invalid file reports a problem and a save clears it', () async {
     file.writeAsStringSync('{');
     final settings = AppSettings(file);
     expect(settings.problem, contains('Invalid'));
     settings.setUnit('°C');
+    await settings.pendingWrites;
     expect(settings.problem, isNull);
   });
 

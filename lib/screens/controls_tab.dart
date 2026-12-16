@@ -1,7 +1,8 @@
 import 'package:material_ui/material_ui.dart';
-import '../widgets/level_control.dart';
-import '../services/pod_session.dart';
+
 import '../models/side_settings.dart';
+import '../services/pod_session.dart';
+import '../widgets/level_control.dart';
 import '../widgets/theme_helpers.dart';
 
 class ControlsTab extends StatelessWidget {

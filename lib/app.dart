@@ -1,7 +1,11 @@
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
+
 import 'screens/dashboard.dart';
 import 'services/app_settings.dart';
+import 'services/auth_service.dart';
+import 'services/eight_api.dart';
+import 'services/history_store.dart';
 import 'services/login_store.dart';
 import 'services/storage.dart';
 
@@ -22,12 +26,20 @@ class SleepApp extends StatefulWidget {
 }
 
 class _SleepAppState extends State<SleepApp> {
+  late final loginStore =
+      widget.loginStore ?? LoginStore(widget.storage.folder);
+  AuthService createAuth() => AuthService(
+    EightApi(widget.clientFactory?.call() ?? http.Client()),
+    loginStore,
+    HistoryStore(widget.storage),
+  );
+
   late final settings =
       widget.settings ?? AppSettings(widget.storage.configFile);
 
   @override
   void dispose() {
-    settings.dispose();
+    if (widget.settings == null) settings.dispose();
     super.dispose();
   }
 
@@ -69,8 +81,8 @@ class _SleepAppState extends State<SleepApp> {
         theme: appTheme(true),
         darkTheme: appTheme(false),
         home: Dashboard(
-          loginStore: widget.loginStore,
-          clientFactory: widget.clientFactory,
+          loginStore: loginStore,
+          createAuth: createAuth,
           settings: settings,
           storage: widget.storage,
         ),

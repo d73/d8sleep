@@ -7,3 +7,7 @@ analyzer:
     - android/**
     - ios/**
     - windows/**
+
+linter:
+  rules:
+    directives_ordering: true

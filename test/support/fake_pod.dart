@@ -43,8 +43,8 @@ class FakePod {
     final path = request.url.path;
     if (path == offlinePath) throw http.ClientException('offline');
     if (path == '/v1/tokens') {
-      expect(request.method, 'POST');
-      expect(request.headers.containsKey('Authorization'), isFalse);
+      expectSync(request.method, 'POST');
+      expectSync(request.headers.containsKey('Authorization'), isFalse);
       if (redirect) return http.Response('private response', 307);
       final body = jsonDecode(request.body);
       clientPairs.add((
@@ -55,8 +55,8 @@ class FakePod {
         return http.Response('private response', authRejection!);
       }
       if (body['grant_type'] == 'refresh_token') {
-        expect(body.containsKey('password'), isFalse);
-        expect(
+        expectSync(body.containsKey('password'), isFalse);
+        expectSync(
           body['refresh_token'],
           renewals == 0 ? 'fixture-refresh' : 'rotated',
         );
@@ -68,7 +68,7 @@ class FakePod {
         'expires_in': 72000,
       });
     }
-    expect(request.headers['Authorization'], 'Bearer fixture-token');
+    expectSync(request.headers['Authorization'], 'Bearer fixture-token');
     if (request.method == 'GET' && rejectReads > 0) {
       rejectReads--;
       return http.Response('denied', readCode);
@@ -154,7 +154,7 @@ class FakePod {
       });
     }
     if (request.method == 'PUT') {
-      expect(path, '/v1/users/user-a/temperature');
+      expectSync(path, '/v1/users/user-a/temperature');
       writes++;
       final data = jsonDecode(request.body);
       if (!ignore) {

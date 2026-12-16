@@ -1,8 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
+
 import 'package:d8sleep/models/night.dart';
-import 'package:d8sleep/services/storage.dart';
 import 'package:d8sleep/services/login_store.dart';
+import 'package:d8sleep/services/storage.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -110,6 +111,11 @@ void main() {
       final normal = await Storage.select(folder, local);
       expect(normal.folder, folder);
       expect(normal.notice, isNull);
+      expect(Storage.none.historyFolders, isEmpty);
+      expect(normal.historyFolders.map((d) => d.path), [
+        '${local.path}/sessions',
+        '${folder.path}/data',
+      ]);
       final fallback = await Storage.select(
         folder,
         local,
@@ -119,10 +125,11 @@ void main() {
       expect(fallback.portableSource, folder);
       expect(fallback.notice, contains('Read-only'));
       expect(fallback.configFile!.path, startsWith(local.path));
-      expect(
-        fallback.historyFolders.map((d) => d.path),
-        containsAll(['${folder.path}/data', '${fallback.folder!.path}/data']),
-      );
+      expect(fallback.historyFolders.map((d) => d.path), [
+        '${local.path}/sessions',
+        '${folder.path}/data',
+        '${fallback.folder!.path}/data',
+      ]);
       final readOnly = await Storage.select(
         folder,
         null,

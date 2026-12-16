@@ -1,7 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'package:material_ui/material_ui.dart';
-import '../widgets/session_charts.dart';
+
+import 'package:material_ui/material_ui.dart' show ChangeNotifier, Color, ThemeMode;
+
+import '../models/chart_preferences.dart';
 
 const accents = {
   'Blue': Color(0xff3974b8),
@@ -56,9 +59,6 @@ class AppSettings extends ChangeNotifier {
   String displayMode = 'System';
   Color accent = accents['Blue']!;
 
-  /// Whether the previous run ended with an idle sign-out.
-  bool idleLocked = false;
-
   /// Set when config.jsonc could not be read or saved.
   String? problem;
 
@@ -71,7 +71,6 @@ class AppSettings extends ChangeNotifier {
       final prefs = decodeConfig(file.readAsStringSync());
       if (prefs is! Map) return;
       stayLoggedIn = prefs['stayLoggedIn'] != false;
-      idleLocked = prefs['idleLocked'] == true;
       confirmPower = prefs['confirmPower'] != false;
       confirmTemperature = prefs['confirmTemperature'] != false;
       chartPrefs.load(prefs['charts']);
@@ -89,40 +88,56 @@ class AppSettings extends ChangeNotifier {
     }
   }
 
-  void save() {
+  Future<void> _writes = Future.value();
+  Future<void> get pendingWrites => _writes;
+  bool _disposed = false;
+
+  Future<void> save() {
     final file = this.file;
-    if (file == null) return;
+    if (file == null) return _writes;
+    // Capture the current preferences before the next edit can mutate them.
+    final snapshot = const JsonEncoder.withIndent('  ').convert({
+      'stayLoggedIn': stayLoggedIn,
+      'confirmPower': confirmPower,
+      'confirmTemperature': confirmTemperature,
+      'charts': chartPrefs.toJson(),
+      'color': accents.keys.firstWhere(
+        (key) => accents[key] == accent,
+        orElse: () => 'Blue',
+      ),
+      'displayMode': displayMode,
+      'unit': unit,
+      'idle': idleMinutes,
+    });
+    return _writes = _writes.then((_) => _write(file, snapshot));
+  }
+
+  Future<void> _write(File file, String snapshot) async {
+    final temp = File('${file.path}.tmp');
+    String? failure;
     try {
-      file.parent.createSync(recursive: true);
-      file.writeAsStringSync(
-        const JsonEncoder.withIndent('  ').convert({
-          'stayLoggedIn': stayLoggedIn,
-          'confirmPower': confirmPower,
-          'confirmTemperature': confirmTemperature,
-          'charts': chartPrefs.toJson(),
-          'color': accents.keys.firstWhere(
-            (key) => accents[key] == accent,
-            orElse: () => 'Blue',
-          ),
-          'displayMode': displayMode,
-          'unit': unit,
-          'idle': idleMinutes,
-        }),
-      );
-      if (problem != null) {
-        problem = null;
-        notifyListeners();
-      }
+      await file.parent.create(recursive: true);
+      await temp.writeAsString(snapshot, flush: true);
+      await temp.rename(file.path);
     } on FileSystemException {
-      problem = 'Could not save config.jsonc. Changes are temporary.';
+      failure = 'Could not save config.jsonc. Changes are temporary.';
+    }
+    if (!_disposed && problem != failure) {
+      problem = failure;
       notifyListeners();
     }
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
   }
 
   void _change(void Function() update) {
     update();
     notifyListeners();
-    save();
+    unawaited(save());
   }
 
   void setStayLoggedIn(bool value) => _change(() => stayLoggedIn = value);

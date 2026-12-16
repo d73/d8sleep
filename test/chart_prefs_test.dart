@@ -1,3 +1,4 @@
+import 'package:d8sleep/models/chart_preferences.dart';
 import 'package:d8sleep/models/night.dart';
 import 'package:d8sleep/widgets/session_charts.dart';
 import 'package:flutter_test/flutter_test.dart';

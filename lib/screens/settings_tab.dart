@@ -1,8 +1,11 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
+
 import '../services/app_settings.dart';
-import 'sign_in.dart';
+import '../services/diagnostics.dart';
 import '../services/storage.dart';
+import '../version.dart';
 import '../widgets/theme_helpers.dart';
 
 class SettingsTab extends StatelessWidget {
@@ -232,8 +235,10 @@ Future<void> openRepository(BuildContext context) async {
     if (await launchUrl(repository, mode: LaunchMode.externalApplication)) {
       return;
     }
-  } catch (_) {
+  } on PlatformException {
     // Keep the address available if the system has no browser handler.
+  } catch (error, stack) {
+    reportUnexpected('Open repository', error, stack);
   }
   if (context.mounted) {
     ScaffoldMessenger.of(

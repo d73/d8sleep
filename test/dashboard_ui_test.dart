@@ -1,8 +1,11 @@
 import 'package:d8sleep/app.dart';
+import 'package:d8sleep/models/chart_preferences.dart';
 import 'package:d8sleep/services/app_settings.dart';
+import 'package:d8sleep/version.dart';
 import 'package:d8sleep/widgets/session_charts.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+
 import 'support/fake_pod.dart';
 
 void main() {
@@ -18,7 +21,8 @@ void main() {
       await tester.pumpWidget(
         SleepApp(clientFactory: () => fake.client, loginStore: store),
       );
-      expect(find.text('Version 0.14'), findsOneWidget);
+      expect(buildName, isNotEmpty);
+      expect(find.text(versionLabel), findsOneWidget);
       await tester.pumpAndSettle();
       Future<void> tap(String text) async {
         await tester.tap(find.text(text));
@@ -188,7 +192,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Settings'));
     await tester.pumpAndSettle();
-    expect(find.text('Version 0.14'), findsOneWidget);
+    expect(find.text(versionLabel), findsOneWidget);
     expect(
       tester.getCenter(find.text('Account')).dy,
       greaterThan(tester.getCenter(find.text('Sign out when idle')).dy),
@@ -196,7 +200,7 @@ void main() {
     expect(find.byTooltip('https://github.com/d73/d8sleep'), findsOneWidget);
     expect(
       tester.getCenter(find.text('GitHub')).dx,
-      greaterThan(tester.getCenter(find.text('Version 0.14')).dx),
+      greaterThan(tester.getCenter(find.text(versionLabel)).dx),
     );
     Brightness current() =>
         Theme.of(tester.element(find.text('Display mode'))).brightness;

@@ -1,9 +1,11 @@
-import '../models/night.dart';
-import '../models/pod.dart';
-import 'dart:io';
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+
 import 'package:http/http.dart' as http;
+
+import '../models/night.dart';
+import '../models/pod.dart';
 
 // Public community client identifiers from the original pyEight integration.
 // Personally assigned credentials never belong here.
