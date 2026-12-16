@@ -30,7 +30,7 @@ const defaults = {
 
 class ChartPrefs {
   final colors = {...defaults};
-  final active = {'heartRate'};
+  final active = metrics.keys.toSet();
   final order = metrics.keys.toList();
   Color color(String key) => Color(colors[key] ?? 0);
   void load(dynamic data) {

@@ -214,7 +214,13 @@ void main() {
         );
       }
       await tap('Sessions');
-      await tester.tap(find.widgetWithText(FilterChip, 'Bed Temp'));
+      expect(find.textContaining('own scale'), findsOneWidget);
+      expect(find.byType(FilterChip), findsNWidgets(5));
+      final bed = find.widgetWithText(FilterChip, 'Bed Temp');
+      await tester.tap(bed);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('own scale'), findsNothing);
+      await tester.tap(bed);
       await tester.pumpAndSettle();
       expect(find.textContaining('own scale'), findsOneWidget);
       await tester.tap(find.byType(Timeline));
@@ -225,7 +231,12 @@ void main() {
       await tap('Confirm temperature changes');
       await tap('Sessions');
       expect(find.byType(Timeline), findsNothing);
-      expect(find.text('Sleep score 89'), findsOneWidget);
+      expect(find.text('Session over time'), findsNothing);
+      expect(find.byType(FilterChip), findsNothing);
+      expect(find.text('89'), findsOneWidget);
+      expect(find.text('7h 0m'), findsOneWidget);
+      expect(find.byKey(const ValueKey('sleep-stages')), findsOneWidget);
+      expect(find.textContaining('Nightly average'), findsOneWidget);
       await tap('Bedroom Controls');
       final drag = await tester.startGesture(
         tester.getCenter(find.byType(Slider)),
@@ -389,10 +400,11 @@ void main() {
       expect(find.textContaining('Last updated at'), findsOneWidget);
       expect(find.text('Pod 1'), findsNothing);
       await tap('Sessions');
-      expect(find.text('7h 0m'), findsOneWidget);
-      expect(find.text('89'), findsOneWidget);
+      expect(find.text('7h 0m'), findsNothing);
+      expect(find.text('89'), findsNothing);
       expect(find.byType(Timeline), findsOneWidget);
-      expect(find.byKey(const ValueKey('sleep-stages')), findsOneWidget);
+      expect(find.byKey(const ValueKey('sleep-stages')), findsNothing);
+      expect(find.textContaining('Nightly average'), findsNothing);
       await tap('Right');
       expect(find.text('Sessions · Right'), findsOneWidget);
       await tap('Settings');

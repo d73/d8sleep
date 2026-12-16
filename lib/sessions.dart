@@ -125,13 +125,11 @@ class _SessionsTabState extends State<SessionsTab> {
 
   Widget summary(Night night) {
     final scheme = Theme.of(context).colorScheme;
-    final prefs = widget.prefs;
     final series = [
-      for (final k in prefs.order) Series.read(night, k, widget.fahrenheit),
+      for (final k in widget.prefs.order)
+        Series.read(night, k, widget.fahrenheit),
     ];
-    final lines = series
-        .where((s) => prefs.active.contains(s.key) && s.points.isNotEmpty)
-        .toList();
+    if (widget.charts) return sessionChart(night, series);
     final score = night.score;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -151,32 +149,29 @@ class _SessionsTabState extends State<SessionsTab> {
                 runSpacing: 10,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  if (!widget.charts)
-                    Text('Sleep score ${score?.round() ?? "—"}')
-                  else
-                    Semantics(
-                      label: 'Sleep score',
-                      child: SizedBox.square(
-                        dimension: 66,
-                        child: Stack(
-                          alignment: Alignment.center,
-                          children: [
-                            Positioned.fill(
-                              child: CircularProgressIndicator(
-                                value: ((score ?? 0) / 100).clamp(0.0, 1.0),
-                                backgroundColor: scheme.outline,
-                                color: scheme.primary,
-                                strokeWidth: 6,
-                              ),
+                  Semantics(
+                    label: 'Sleep score',
+                    child: SizedBox.square(
+                      dimension: 66,
+                      child: Stack(
+                        alignment: Alignment.center,
+                        children: [
+                          Positioned.fill(
+                            child: CircularProgressIndicator(
+                              value: ((score ?? 0) / 100).clamp(0.0, 1.0),
+                              backgroundColor: scheme.outline,
+                              color: scheme.primary,
+                              strokeWidth: 6,
                             ),
-                            Text(
-                              score?.round().toString() ?? '—',
-                              style: Theme.of(context).textTheme.titleLarge,
-                            ),
-                          ],
-                        ),
+                          ),
+                          Text(
+                            score?.round().toString() ?? '—',
+                            style: Theme.of(context).textTheme.titleLarge,
+                          ),
+                        ],
                       ),
                     ),
+                  ),
                   Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -197,61 +192,6 @@ class _SessionsTabState extends State<SessionsTab> {
             ],
           ),
         ),
-        if (widget.charts) ...[
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  'Session over time',
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-              ),
-              IconButton(
-                tooltip: 'Chart colors and order',
-                onPressed: () => setState(() => editing = !editing),
-                icon: Icon(editing ? Icons.close : Icons.tune),
-              ),
-            ],
-          ),
-          if (editing) palette(),
-          Wrap(
-            spacing: 6,
-            children: [
-              for (final s in series)
-                FilterChip(
-                  avatar: Icon(
-                    Icons.circle,
-                    size: 12,
-                    color: prefs.color(s.key),
-                  ),
-                  label: Text(metrics[s.key]!.$1),
-                  showCheckmark: false,
-                  selected: prefs.active.contains(s.key),
-                  onSelected: (value) => change(
-                    () => value
-                        ? prefs.active.add(s.key)
-                        : prefs.active.remove(s.key),
-                  ),
-                ),
-            ],
-          ),
-          if (lines.isEmpty)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 16),
-              child: Text(
-                prefs.active.isEmpty
-                    ? 'Choose an indicator above.'
-                    : 'No samples for the selected indicators in this session.',
-              ),
-            )
-          else
-            Timeline(
-              key: ValueKey((night, lines.map((s) => s.key).join())),
-              series: lines,
-              prefs: prefs,
-            ),
-          const SizedBox(height: 20),
-        ],
         Text(
           'Nightly average · min–max',
           style: Theme.of(context).textTheme.titleSmall,
@@ -260,6 +200,68 @@ class _SessionsTabState extends State<SessionsTab> {
           const Text('No readings for this session.'),
         for (final s in series)
           if (s.points.isNotEmpty) metricRow(s),
+      ],
+    );
+  }
+
+  Widget sessionChart(Night night, List<Series> series) {
+    final prefs = widget.prefs;
+    final lines = series
+        .where((s) => prefs.active.contains(s.key) && s.points.isNotEmpty)
+        .toList();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                'Session over time',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+            ),
+            IconButton(
+              tooltip: 'Chart colors and order',
+              onPressed: () => setState(() => editing = !editing),
+              icon: Icon(editing ? Icons.close : Icons.tune),
+            ),
+          ],
+        ),
+        if (editing) palette(),
+        Wrap(
+          spacing: 6,
+          children: [
+            for (final s in series)
+              FilterChip(
+                avatar: Icon(Icons.circle, size: 12, color: prefs.color(s.key)),
+                label: Text(metrics[s.key]!.$1),
+                showCheckmark: false,
+                selected: prefs.active.contains(s.key),
+                onSelected: (value) => change(
+                  () => value
+                      ? prefs.active.add(s.key)
+                      : prefs.active.remove(s.key),
+                ),
+              ),
+          ],
+        ),
+        if (lines.isEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 16),
+            child: Text(
+              prefs.active.isEmpty
+                  ? 'Choose an indicator above.'
+                  : 'No samples for the selected indicators in this session.',
+            ),
+          )
+        else
+          Timeline(
+            key: ValueKey((night, lines.map((s) => s.key).join())),
+            series: lines,
+            prefs: prefs,
+          ),
+        const SizedBox(height: 20),
       ],
     );
   }
@@ -354,7 +356,7 @@ class _SessionsTabState extends State<SessionsTab> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (widget.charts && blocks.isNotEmpty) ...[
+        if (blocks.isNotEmpty) ...[
           const SizedBox(height: 18),
           ClipRRect(
             borderRadius: BorderRadius.circular(6),
@@ -380,10 +382,8 @@ class _SessionsTabState extends State<SessionsTab> {
                 Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    if (widget.charts) ...[
-                      Icon(Icons.circle, color: prefs.color(k), size: 9),
-                      const SizedBox(width: 5),
-                    ],
+                    Icon(Icons.circle, color: prefs.color(k), size: 9),
+                    const SizedBox(width: 5),
                     Flexible(
                       child: Text(
                         '${stages[k]} ${duration(totals[k])} · ${(totals[k]! * 100 / total).round()}%',
