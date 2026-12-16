@@ -33,6 +33,7 @@ class _SignInPageState extends State<SignInPage> {
   bool busy = false;
   late bool loading = widget.restore;
   bool transferred = false;
+  bool hasSavedLogin = false;
   String? error;
 
   @override
@@ -54,6 +55,7 @@ class _SignInPageState extends State<SignInPage> {
     try {
       final login = widget.stay ? await widget.store.read() : null;
       if (!mounted || login == null) return;
+      hasSavedLogin = true;
       final store = widget.store;
       api.onRotation = (token) =>
           store.save((refresh: token, device: login.device));
@@ -72,14 +74,29 @@ class _SignInPageState extends State<SignInPage> {
       if (!mounted) return;
       transferred = true;
       widget.onConnected(PodSession(api, index + 1, pod));
-    } catch (_) {
-      error = 'Could not restore your session. Sign in to continue.';
+    } catch (e) {
+      error = e is PodError
+          ? e.message
+          : 'Could not restore your session. Sign in to continue.';
       index = 0;
       api.onRotation = null;
     } finally {
       await firstFrame;
       if (mounted && !transferred) setState(() => loading = false);
     }
+  }
+
+  void retrySavedLogin() {
+    if (busy || loading || !widget.stay) return;
+    password.clear();
+    setState(() {
+      loading = true;
+      error = null;
+      devices = 0;
+      index = 0;
+      hasSavedLogin = false;
+    });
+    restoreLogin();
   }
 
   Future<void> connect() async {
@@ -95,8 +112,7 @@ class _SignInPageState extends State<SignInPage> {
     try {
       if (devices == 0) {
         api.onRotation = null;
-        await widget.store.clear();
-        if (!mounted) return;
+        // Keep the saved login until the new account and Pod are verified.
         final auth = api.signIn(email.text, password.text);
         password.clear();
         devices = await auth;
@@ -115,6 +131,8 @@ class _SignInPageState extends State<SignInPage> {
               store.save((refresh: token, device: device));
         } catch (_) {
           if (mounted) {
+            // Avoid restoring an older account if saving its replacement failed.
+            widget.onStay(false);
             ScaffoldMessenger.of(context).showSnackBar(
               const SnackBar(
                 content: Text(
@@ -212,6 +230,7 @@ class _SignInPageState extends State<SignInPage> {
                                 : (value) {
                                     widget.onStay(value!);
                                     if (!value) {
+                                      hasSavedLogin = false;
                                       widget.store.clear().catchError((
                                         Object _,
                                       ) {
@@ -262,6 +281,11 @@ class _SignInPageState extends State<SignInPage> {
                     ),
                   ),
                   actions: [
+                    if (hasSavedLogin && widget.stay)
+                      TextButton(
+                        onPressed: busy ? null : retrySavedLogin,
+                        child: const Text('Retry saved login'),
+                      ),
                     if (devices > 0)
                       TextButton(
                         onPressed: busy

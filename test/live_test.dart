@@ -37,10 +37,12 @@ class FakePod {
   bool ignore = false;
   bool expired = false;
   bool redirect = false;
+  String? offlinePath;
 
   late final client = MockClient((request) async {
     http.Response json(Object data) => http.Response(jsonEncode(data), 200);
     final path = request.url.path;
+    if (path == offlinePath) throw http.ClientException('offline');
     if (path == '/v1/tokens') {
       expect(request.method, 'POST');
       expect(request.headers.containsKey('Authorization'), isFalse);
@@ -48,7 +50,10 @@ class FakePod {
       final body = jsonDecode(request.body);
       if (body['grant_type'] == 'refresh_token') {
         expect(body.containsKey('password'), isFalse);
-        expect(body['refresh_token'], 'fixture-refresh');
+        expect(
+          body['refresh_token'],
+          renewals == 0 ? 'fixture-refresh' : 'rotated',
+        );
         renewals++;
       }
       return json({
@@ -344,6 +349,69 @@ void main() {
       expect(store.saved?.refresh, 'rotated');
     },
   );
+  testWidgets(
+    'offline restore and failed password attempts keep the saved login',
+    (tester) async {
+      const original = (refresh: 'fixture-refresh', device: 'pod');
+      final store = MemoryLogin()..saved = original;
+      final fake = FakePod()..offlinePath = '/v1/tokens';
+      await tester.pumpWidget(
+        SleepApp(clientFactory: () => fake.client, loginStore: store),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Could not reach Eight Sleep'),
+        findsOneWidget,
+      );
+      expect(store.saved, original);
+      for (final path in ['/v1/tokens', '/v1/users/me', '/v1/devices/pod']) {
+        fake.offlinePath = path;
+        await tester.enterText(
+          find.byType(TextField).first,
+          'other@example.com',
+        );
+        await tester.enterText(find.byType(TextField).last, 'test');
+        await tester.tap(find.text('Sign in'));
+        await tester.pumpAndSettle();
+        expect(store.saved, original);
+        expect(find.text('Retry saved login'), findsOneWidget);
+      }
+      fake.offlinePath = null;
+      await tester.tap(find.text('Retry saved login'));
+      await tester.pumpAndSettle();
+      expect(find.text('Live'), findsOneWidget);
+      expect(store.saved?.refresh, 'rotated');
+      expect(fake.writes, 0);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets('discovery and refresh outages retain the latest rotated login', (
+    tester,
+  ) async {
+    final store = MemoryLogin()
+      ..saved = (refresh: 'fixture-refresh', device: 'pod');
+    final fake = FakePod()..offlinePath = '/v1/users/me';
+    await tester.pumpWidget(
+      SleepApp(clientFactory: () => fake.client, loginStore: store),
+    );
+    await tester.pumpAndSettle();
+    expect(store.saved?.refresh, 'rotated');
+    fake.offlinePath = null;
+    await tester.tap(find.text('Retry saved login'));
+    await tester.pumpAndSettle();
+    expect(find.text('Live'), findsOneWidget);
+    fake.offlinePath = '/v1/devices/pod';
+    await tester.ensureVisible(find.byTooltip('Refresh Pod'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Refresh Pod'));
+    await tester.pumpAndSettle();
+    expect(find.text('Stale'), findsOneWidget);
+    expect(store.saved?.refresh, 'rotated');
+    expect(fake.writes, 0);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('unchecking stay logged in leaves no login', (tester) async {
     final store = MemoryLogin();
     final fake = FakePod();
