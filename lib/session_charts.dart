@@ -216,7 +216,13 @@ class _TimelineState extends State<Timeline> {
                     label:
                         'Session chart. Use left and right arrow keys to inspect readings.',
                     child: CustomPaint(
-                      size: Size(c.maxWidth, 176),
+                      size: Size(
+                        c.maxWidth,
+                        (MediaQuery.sizeOf(context).height - 496).clamp(
+                          130.0,
+                          210.0,
+                        ),
+                      ),
                       painter: _Plot(
                         lines,
                         widget.prefs,

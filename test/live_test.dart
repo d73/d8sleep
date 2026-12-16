@@ -83,6 +83,7 @@ class FakePod {
     if (path.endsWith('/intervals')) {
       return json({
         'intervals': [
+          {'id': 'sleep0', 'ts': '2026-12-11T02:12:00Z', 'score': 73},
           {
             'id': 'sleep1',
             'ts': '2026-12-12T02:12:00Z',
@@ -206,14 +207,15 @@ void main() {
         'Bedroom Controls',
         'Status',
         'Settings',
-        'Sessions',
+        'Charts',
+        'Summary',
       ]) {
         expect(
           tester.getSize(find.widgetWithText(TextButton, title)).width,
-          157,
+          closeTo(124.8, 0.01),
         );
       }
-      await tap('Sessions');
+      await tap('Charts');
       expect(find.textContaining('own scale'), findsOneWidget);
       expect(find.byType(FilterChip), findsNWidgets(5));
       final bed = find.widgetWithText(FilterChip, 'Bed Temp');
@@ -227,9 +229,9 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.textContaining('HR '), findsOneWidget);
       await tap('Settings');
-      await tap('Session charts');
+      expect(find.text('Session charts'), findsNothing);
       await tap('Confirm temperature changes');
-      await tap('Sessions');
+      await tap('Summary');
       expect(find.byType(Timeline), findsNothing);
       expect(find.text('Session over time'), findsNothing);
       expect(find.byType(FilterChip), findsNothing);
@@ -259,6 +261,61 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     },
   );
+  testWidgets('chart editor keeps the timeline and tabs stationary', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(966, 645);
+    addTearDown(tester.view.reset);
+    final fake = FakePod();
+    final store = MemoryLogin()
+      ..saved = (refresh: 'fixture-refresh', device: 'pod');
+    await tester.pumpWidget(
+      SleepApp(clientFactory: () => fake.client, loginStore: store),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Charts'));
+    await tester.pumpAndSettle();
+    final panel = find.byKey(const ValueKey('panel-2'));
+    final scroll = find
+        .descendant(of: panel, matching: find.byType(Scrollable))
+        .first;
+    final timeline = find.byType(Timeline);
+    final original = tester.getRect(timeline);
+    final tabs = tester.getRect(find.text('Charts'));
+    expect(tester.state<ScrollableState>(scroll).position.maxScrollExtent, 0);
+    await tester.tap(find.byTooltip('Chart colors and order'));
+    await tester.pumpAndSettle();
+    expect(tester.getRect(timeline), original);
+    expect(tester.getRect(find.text('Charts')), tabs);
+    expect(
+      tester.getBottomLeft(find.byTooltip('Move down').last).dy,
+      lessThan(original.top),
+    );
+    await tester.tap(find.byTooltip('Move down').first);
+    await tester.pumpAndSettle();
+    expect(tester.getRect(timeline), original);
+    await tester.tap(find.byTooltip('Close chart editor'));
+    await tester.pumpAndSettle();
+    expect(tester.getRect(timeline), original);
+    await tester.tap(find.byTooltip('Older session'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Summary'));
+    await tester.pumpAndSettle();
+    expect(find.text('73'), findsOneWidget);
+    expect(find.byType(Timeline), findsNothing);
+    await tester.tap(find.text('Charts'));
+    await tester.pumpAndSettle();
+    expect(find.text('2 of 2'), findsOneWidget);
+    tester.view.physicalSize = const Size(320, 490);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Chart colors and order'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Awake'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+  });
   test('JSONC preserves comment markers inside strings', () {
     expect(
       decodeConfig(
@@ -399,7 +456,7 @@ void main() {
       expect(find.text('test-1.0'), findsOneWidget);
       expect(find.textContaining('Last updated at'), findsOneWidget);
       expect(find.text('Pod 1'), findsNothing);
-      await tap('Sessions');
+      await tap('Charts');
       expect(find.text('7h 0m'), findsNothing);
       expect(find.text('89'), findsNothing);
       expect(find.byType(Timeline), findsOneWidget);

@@ -101,7 +101,6 @@ class _DashboardState extends State<Dashboard> {
   Timer? idleTimer;
   late final store = widget.loginStore ?? LoginStore(appFolder);
   bool stay = true;
-  bool showCharts = true;
   bool confirmPower = true;
   bool confirmTemperature = true;
   final chartPrefs = ChartPrefs();
@@ -126,7 +125,6 @@ class _DashboardState extends State<Dashboard> {
       stay = prefs['stayLoggedIn'] != false;
       confirmPower = prefs['confirmPower'] != false;
       confirmTemperature = prefs['confirmTemperature'] != false;
-      showCharts = prefs['showSessionCharts'] != false;
       chartPrefs.load(prefs['charts']);
       if (!identical(source, file)) {
         file.writeAsStringSync(jsonEncode(prefs));
@@ -155,7 +153,6 @@ class _DashboardState extends State<Dashboard> {
       file.writeAsStringSync(
         const JsonEncoder.withIndent('  ').convert({
           'stayLoggedIn': stay,
-          'showSessionCharts': showCharts,
           'confirmPower': confirmPower,
           'confirmTemperature': confirmTemperature,
           'charts': chartPrefs.toJson(),
@@ -180,7 +177,7 @@ class _DashboardState extends State<Dashboard> {
     if (idle == 0 || session == null) return;
     idleTimer = Timer(Duration(minutes: idle), () {
       if (!mounted || session == null) return;
-      if (confirming) Navigator.of(context).pop(false);
+      Navigator.of(context).popUntil((route) => route.isFirst);
       signOut();
     });
   }
@@ -387,7 +384,14 @@ class _DashboardState extends State<Dashboard> {
         onConnected: connected,
       );
     }
-    final labels = ['${s.pod.name} Controls', 'Status', 'Sessions', 'Settings'];
+    final historyTab = tab == 2 || tab == 3;
+    final labels = [
+      '${s.pod.name} Controls',
+      'Status',
+      'Charts',
+      'Summary',
+      'Settings',
+    ];
     return Listener(
       onPointerDown: (_) => activity(),
       onPointerSignal: (_) => activity(),
@@ -410,9 +414,10 @@ class _DashboardState extends State<Dashboard> {
             ),
             child: SafeArea(
               child: SizedBox.expand(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.all(16),
-                  child: Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Align(
+                    alignment: Alignment.topCenter,
                     child: ConstrainedBox(
                       constraints: const BoxConstraints(maxWidth: 640),
                       child: Column(
@@ -429,9 +434,11 @@ class _DashboardState extends State<Dashboard> {
                                   for (var i = 0; i < labels.length; i++)
                                     SizedBox(
                                       width: compact
-                                          ? (c.maxWidth - 4) / 2
-                                          : (c.maxWidth - 12) / 4,
-                                      height: compact ? 64 : 60,
+                                          ? i == 0
+                                                ? c.maxWidth
+                                                : (c.maxWidth - 4) / 2
+                                          : (c.maxWidth - 16) / 5,
+                                      height: compact ? 46 : 52,
                                       child: Semantics(
                                         selected: tab == i,
                                         child: TextButton(
@@ -468,45 +475,56 @@ class _DashboardState extends State<Dashboard> {
                               );
                             },
                           ),
-                          const SizedBox(height: 12),
-                          ConstrainedBox(
-                            constraints: BoxConstraints(
-                              minWidth: double.infinity,
-                            ),
-                            child: box(
-                              Padding(
-                                padding: const EdgeInsets.fromLTRB(
-                                  20,
-                                  18,
-                                  20,
-                                  12,
-                                ),
-                                child: Column(
-                                  children: [
-                                    if (tab == 0) header(),
-                                    if (tab == 0) const SizedBox(height: 16),
-                                    if ((tab == 0 || tab == 2) &&
-                                        names.length > 1)
-                                      sideSelector(),
-                                    if (tab == 2) const SizedBox(height: 14),
-                                    switch (tab) {
-                                      0 => controls(),
-                                      1 => statusTab(),
-                                      2 => SessionsTab(
-                                        key: ValueKey(reading.historyKey),
-                                        session: s,
-                                        charts: showCharts,
-                                        prefs: chartPrefs,
-                                        savePrefs: () => saveSettings(),
-                                        fahrenheit: unit != "°C",
-                                        reading: reading,
-                                      ),
-                                      _ => preferences(),
-                                    },
-                                    const SizedBox(height: 12),
-                                    const Divider(height: 1),
-                                    account(),
-                                  ],
+                          const SizedBox(height: 10),
+                          Flexible(
+                            child: ConstrainedBox(
+                              constraints: BoxConstraints(
+                                minWidth: double.infinity,
+                              ),
+                              child: box(
+                                SingleChildScrollView(
+                                  key: ValueKey(
+                                    'panel-${historyTab ? 2 : tab}',
+                                  ),
+                                  primary: false,
+                                  child: Padding(
+                                    padding: const EdgeInsets.fromLTRB(
+                                      20,
+                                      18,
+                                      20,
+                                      12,
+                                    ),
+                                    child: Column(
+                                      children: [
+                                        if (tab == 0) header(),
+                                        if (tab == 0)
+                                          const SizedBox(height: 16),
+                                        if ((tab == 0 || historyTab) &&
+                                            names.length > 1)
+                                          sideSelector(),
+                                        if (historyTab)
+                                          const SizedBox(height: 4),
+                                        switch (tab) {
+                                          0 => controls(),
+                                          1 => statusTab(),
+                                          2 || 3 => SessionsTab(
+                                            key: ValueKey(reading.historyKey),
+                                            session: s,
+                                            charts: tab == 2,
+                                            onActivity: activity,
+                                            prefs: chartPrefs,
+                                            savePrefs: () => saveSettings(),
+                                            fahrenheit: unit != "°C",
+                                            reading: reading,
+                                          ),
+                                          _ => preferences(),
+                                        },
+                                        const SizedBox(height: 12),
+                                        const Divider(height: 1),
+                                        account(),
+                                      ],
+                                    ),
+                                  ),
                                 ),
                               ),
                             ),
@@ -850,7 +868,6 @@ class _DashboardState extends State<Dashboard> {
               saveSettings(light: v == 'Day');
             }),
           ),
-          toggle('Session charts', showCharts, (v) => showCharts = v),
           toggle(
             'Confirm before turning Pod on or off',
             confirmPower,

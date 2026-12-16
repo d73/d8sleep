@@ -14,10 +14,11 @@ class SessionsTab extends StatefulWidget {
     required this.charts,
     required this.fahrenheit,
     required this.savePrefs,
+    required this.onActivity,
   });
   final ChartPrefs prefs;
   final bool charts, fahrenheit;
-  final VoidCallback savePrefs;
+  final VoidCallback savePrefs, onActivity;
   final PodSession session;
   final Reading reading;
 
@@ -42,35 +43,30 @@ class _SessionsTabState extends State<SessionsTab> {
       final data = snapshot.data;
       final loading = snapshot.connectionState == ConnectionState.waiting;
       final nights = data?.nights ?? const <Night>[];
-      return Column(
+      final header = Row(
         children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  'Sessions · ${widget.reading.name}',
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-              ),
-              IconButton(
-                tooltip: 'Refresh sessions',
-                icon: const Icon(Icons.refresh),
-                onPressed: loading
-                    ? null
-                    : () => setState(() {
-                        index = 0;
-                        result = widget.session.history(widget.reading);
-                      }),
-              ),
-            ],
+          Expanded(
+            child: Text(
+              'Sessions · ${widget.reading.name}',
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
           ),
-          if (loading) const LinearProgressIndicator(),
-          if (snapshot.hasError) const Text('Session history unavailable.'),
-          if (data?.warning != null) Text(data!.warning!),
-          if (!loading && data != null && nights.isEmpty)
-            const Text('No sessions found for this side.'),
-          if (!loading && nights.isNotEmpty) ...[
-            Row(
+          IconButton(
+            tooltip: 'Refresh sessions',
+            icon: const Icon(Icons.refresh),
+            onPressed: loading
+                ? null
+                : () => setState(() {
+                    index = 0;
+                    result = widget.session.history(widget.reading);
+                  }),
+          ),
+        ],
+      );
+      final ready = !loading && nights.isNotEmpty;
+      final picker = !ready
+          ? const SizedBox.shrink()
+          : Row(
               children: [
                 IconButton(
                   tooltip: 'Older session',
@@ -106,13 +102,37 @@ class _SessionsTabState extends State<SessionsTab> {
                   icon: const Icon(Icons.chevron_right),
                 ),
               ],
-            ),
-            Text(
+            );
+      final count = !ready
+          ? const SizedBox.shrink()
+          : Text(
               '${index + 1} of ${nights.length}',
               style: Theme.of(context).textTheme.bodySmall,
-            ),
-            summary(nights[index]),
-          ],
+            );
+      return Column(
+        children: [
+          LayoutBuilder(
+            builder: (context, size) {
+              if (!ready) return header;
+              if (size.maxWidth >= 540 &&
+                  MediaQuery.textScalerOf(context).scale(14) <= 16) {
+                return Row(
+                  children: [
+                    Expanded(flex: 4, child: header),
+                    Expanded(flex: 6, child: picker),
+                    count,
+                  ],
+                );
+              }
+              return Column(children: [header, picker, count]);
+            },
+          ),
+          if (loading) const LinearProgressIndicator(),
+          if (snapshot.hasError) const Text('Session history unavailable.'),
+          if (data?.warning != null) Text(data!.warning!),
+          if (!loading && data != null && nights.isEmpty)
+            const Text('No sessions found for this side.'),
+          if (!loading && nights.isNotEmpty) ...[summary(nights[index])],
         ],
       );
     },
@@ -223,12 +243,12 @@ class _SessionsTabState extends State<SessionsTab> {
             ),
             IconButton(
               tooltip: 'Chart colors and order',
-              onPressed: () => setState(() => editing = !editing),
-              icon: Icon(editing ? Icons.close : Icons.tune),
+              onPressed: openPalette,
+              icon: const Icon(Icons.tune),
             ),
           ],
         ),
-        if (editing) palette(),
+
         Wrap(
           spacing: 6,
           children: [
@@ -261,18 +281,75 @@ class _SessionsTabState extends State<SessionsTab> {
             series: lines,
             prefs: prefs,
           ),
-        const SizedBox(height: 20),
       ],
     );
   }
 
-  bool editing = false;
+  void openPalette() {
+    showDialog<void>(
+      context: context,
+      barrierColor: Colors.black26,
+      builder: (dialogContext) => Listener(
+        onPointerDown: (_) => widget.onActivity(),
+        onPointerSignal: (_) => widget.onActivity(),
+        child: Dialog(
+          alignment: Alignment.topCenter,
+          insetPadding: const EdgeInsets.all(12),
+          constraints: const BoxConstraints(maxWidth: 560),
+          child: StatefulBuilder(
+            builder: (context, rebuild) {
+              void update(VoidCallback action) {
+                if (!mounted) return;
+                change(action);
+                rebuild(() {});
+              }
+
+              return SingleChildScrollView(
+                primary: false,
+                padding: const EdgeInsets.fromLTRB(14, 6, 14, 12),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'Chart colors and order',
+                            style: Theme.of(context).textTheme.titleMedium,
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: 'Reset chart defaults',
+                          icon: const Icon(Icons.restore),
+                          onPressed: () => update(
+                            () => widget.prefs.load(ChartPrefs().toJson()),
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: 'Close chart editor',
+                          icon: const Icon(Icons.close),
+                          onPressed: () => Navigator.pop(dialogContext),
+                        ),
+                      ],
+                    ),
+                    const Divider(height: 1),
+                    palette(update),
+                  ],
+                ),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+
   void change(VoidCallback action) {
     setState(action);
     widget.savePrefs();
   }
 
-  Widget palette() {
+  Widget palette(void Function(VoidCallback) update) {
     final prefs = widget.prefs;
     final order = prefs.order;
     Widget move(int i, int delta) => IconButton(
@@ -283,46 +360,71 @@ class _SessionsTabState extends State<SessionsTab> {
       ),
       onPressed: i + delta < 0 || i + delta >= order.length
           ? null
-          : () => change(() {
+          : () => update(() {
               final item = order.removeAt(i);
               order.insert(i + delta, item);
             }),
     );
-    return Column(
+    Widget item(String k) => Row(
       children: [
-        for (final k in [...order, ...stages.keys])
-          Row(
-            children: [
-              PopupMenuButton<int>(
-                tooltip: 'Choose color',
-                icon: Icon(Icons.circle, color: prefs.color(k)),
-                onSelected: (color) => change(() => prefs.colors[k] = color),
-                itemBuilder: (_) => [
-                  for (final color in {
-                    ...defaults.values,
-                    0xff81c784,
-                    0xffec407a,
-                    0xff26c6da,
-                  })
-                    PopupMenuItem(
-                      value: color,
-                      height: 34,
-                      child: Container(height: 20, color: Color(color)),
-                    ),
-                ],
+        PopupMenuButton<int>(
+          tooltip: 'Choose color',
+          icon: Icon(Icons.circle, color: prefs.color(k)),
+          onSelected: (color) => update(() => prefs.colors[k] = color),
+          itemBuilder: (_) => [
+            for (final color in {
+              ...defaults.values,
+              0xff81c784,
+              0xffec407a,
+              0xff26c6da,
+            })
+              PopupMenuItem(
+                value: color,
+                height: 34,
+                child: Container(height: 20, color: Color(color)),
               ),
-              Expanded(child: Text(metrics[k]?.$1 ?? stages[k]!)),
-              if (order.contains(k)) ...[
-                move(order.indexOf(k), -1),
-                move(order.indexOf(k), 1),
-              ],
+          ],
+        ),
+        Expanded(child: Text(metrics[k]?.$1 ?? stages[k]!)),
+        if (order.contains(k)) ...[
+          move(order.indexOf(k), -1),
+          move(order.indexOf(k), 1),
+        ],
+      ],
+    );
+    return LayoutBuilder(
+      builder: (context, c) {
+        final compact =
+            c.maxWidth >= 475 &&
+            MediaQuery.textScalerOf(context).scale(14) <= 17;
+        if (!compact) {
+          return Column(
+            children: [
+              for (final k in [...order, ...stages.keys]) item(k),
+            ],
+          );
+        }
+        return Theme(
+          data: Theme.of(context).copyWith(
+            visualDensity: VisualDensity.compact,
+            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                flex: 3,
+                child: Column(children: [for (final k in order) item(k)]),
+              ),
+              const SizedBox(width: 20),
+              Expanded(
+                flex: 2,
+                child: Column(children: [for (final k in stages.keys) item(k)]),
+              ),
             ],
           ),
-        TextButton(
-          onPressed: () => change(() => prefs.load(ChartPrefs().toJson())),
-          child: const Text('Reset chart defaults'),
-        ),
-      ],
+        );
+      },
     );
   }
 
