@@ -1,4 +1,3 @@
-import 'package:url_launcher/url_launcher.dart';
 import 'login_store.dart';
 import 'dart:io';
 import 'app_settings.dart';
@@ -9,9 +8,14 @@ import 'package:http/http.dart' as http;
 import 'eight_api.dart';
 import 'pod_session.dart';
 import 'sign_in.dart';
+import 'controls_tab.dart';
+import 'dashboard_chrome.dart';
+import 'pod_header.dart';
+import 'settings_tab.dart';
+import 'status_tab.dart';
+import 'theme_helpers.dart';
 import 'package:material_ui/material_ui.dart';
 
-import 'level_control.dart';
 import 'side_settings.dart';
 
 Future<void> main() async {
@@ -136,6 +140,24 @@ class _DashboardState extends State<Dashboard> {
       idleSignedOut = true;
       signOut();
     });
+  }
+
+  bool customIdle = false;
+
+  void finishLevel(int n) {
+    if (!mounted ||
+        tab != 0 ||
+        session == null ||
+        !writable ||
+        pending == null) {
+      return;
+    }
+    setState(() => pending = null);
+    if (n != reading.target) session!.change(reading, level: n);
+  }
+
+  void changeLevel(int n) {
+    setState(() => pending = n == reading.target ? null : n);
   }
 
   void changeIdle(int value) {
@@ -265,85 +287,6 @@ class _DashboardState extends State<Dashboard> {
     if (mounted && session == s && ok == true) await s.change(r, power: next);
   }
 
-  static final repository = Uri.https('github.com', '/d73/d8sleep');
-
-  Future<void> openRepository() async {
-    try {
-      if (await launchUrl(repository, mode: LaunchMode.externalApplication)) {
-        return;
-      }
-    } catch (_) {
-      // Keep the address available if the system has no browser handler.
-    }
-    if (mounted) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: SelectableText(repository.toString())));
-    }
-  }
-
-  Widget settingsFooter() => Row(
-    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-    children: [
-      Flexible(
-        child: Text(
-          versionLabel,
-          style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
-        ),
-      ),
-      Tooltip(
-        message: repository.toString(),
-        child: TextButton.icon(
-          style: TextButton.styleFrom(foregroundColor: colors.onSurface),
-          icon: Image.asset(
-            'assets/github.png',
-            width: 18,
-            height: 18,
-            color: colors.onSurface,
-          ),
-          label: const Text('GitHub'),
-          onPressed: openRepository,
-        ),
-      ),
-    ],
-  );
-
-  Widget controlFeedback() {
-    final s = session!;
-    return Column(
-      children: [
-        if (s.busy) const LinearProgressIndicator(),
-        if (s.error != null)
-          Text(s.error!, style: TextStyle(color: colors.error)),
-        if (pending != null && settings.confirmTemperature) ...[
-          Text(
-            '${s.pod.name} · ${names[selected]} · Set target to ${signed(pending!)}?',
-          ),
-          Wrap(
-            children: [
-              TextButton(
-                onPressed: () => setState(() => pending = null),
-                child: const Text('Cancel'),
-              ),
-              FilledButton(
-                onPressed: writable
-                    ? () {
-                        final level = pending!;
-                        setState(() => pending = null);
-                        s.change(reading, level: level);
-                      }
-                    : null,
-                child: const Text('Apply to Pod'),
-              ),
-            ],
-          ),
-        ],
-      ],
-    );
-  }
-
-  ColorScheme get colors => Theme.of(context).colorScheme;
-  bool get day => colors.brightness == Brightness.light;
   @override
   Widget build(BuildContext context) {
     final s = session;
@@ -384,7 +327,9 @@ class _DashboardState extends State<Dashboard> {
                 center: const Alignment(0, -1.2),
                 radius: .65,
                 colors: [
-                  day ? const Color(0xffdce6f6) : const Color(0xff28334a),
+                  context.day
+                      ? const Color(0xffdce6f6)
+                      : const Color(0xff28334a),
                   Theme.of(context).scaffoldBackgroundColor,
                 ],
               ),
@@ -399,76 +344,13 @@ class _DashboardState extends State<Dashboard> {
                       constraints: const BoxConstraints(maxWidth: 640),
                       child: Column(
                         children: [
-                          LayoutBuilder(
-                            builder: (ctx, c) {
-                              final compact =
-                                  c.maxWidth < 520 ||
-                                  MediaQuery.textScalerOf(ctx).scale(14) > 18;
-                              return Wrap(
-                                spacing: 4,
-                                runSpacing: 4,
-                                children: [
-                                  for (var i = 0; i < labels.length; i++)
-                                    SizedBox(
-                                      width: compact
-                                          ? i == 0
-                                                ? c.maxWidth
-                                                : (c.maxWidth - 4) / 2
-                                          : (c.maxWidth - 16) / 5,
-                                      height: compact ? 46 : 52,
-                                      child: Semantics(
-                                        selected: tab == i,
-                                        child: TextButton(
-                                          style: TextButton.styleFrom(
-                                            side: BorderSide(
-                                              color: i == tab
-                                                  ? (day
-                                                        ? const Color(
-                                                            0xff1b426b,
-                                                          )
-                                                        : const Color(
-                                                            0xff96c6f8,
-                                                          ))
-                                                  : (day
-                                                        ? const Color(
-                                                            0xff788597,
-                                                          )
-                                                        : const Color(
-                                                            0xff74839a,
-                                                          )),
-                                              width: 1.2,
-                                            ),
-                                            backgroundColor: i == tab
-                                                ? colors.primary
-                                                : colors.surfaceContainer,
-                                            foregroundColor: i == tab
-                                                ? Colors.white
-                                                : colors.onSurfaceVariant,
-                                            minimumSize: const Size(0, 44),
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 6,
-                                            ),
-                                            shape: RoundedRectangleBorder(
-                                              borderRadius:
-                                                  BorderRadius.circular(12),
-                                            ),
-                                          ),
-                                          onPressed: () => setState(() {
-                                            tab = i;
-                                            pending = null;
-                                          }),
-                                          child: Text(
-                                            labels[i],
-                                            maxLines: 2,
-                                            overflow: TextOverflow.ellipsis,
-                                            textAlign: TextAlign.center,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                ],
-                              );
-                            },
+                          DashboardTabs(
+                            labels: labels,
+                            selected: tab,
+                            onSelect: (i) => setState(() {
+                              tab = i;
+                              pending = null;
+                            }),
                           ),
                           const SizedBox(height: 10),
                           Expanded(
@@ -476,8 +358,8 @@ class _DashboardState extends State<Dashboard> {
                               constraints: BoxConstraints(
                                 minWidth: double.infinity,
                               ),
-                              child: box(
-                                LayoutBuilder(
+                              child: Panel(
+                                child: LayoutBuilder(
                                   builder: (context, bounds) =>
                                       SingleChildScrollView(
                                         key: ValueKey(
@@ -502,7 +384,22 @@ class _DashboardState extends State<Dashboard> {
                                               children: [
                                                 Column(
                                                   children: [
-                                                    if (tab == 0) header(),
+                                                    if (tab == 0)
+                                                      PodHeader(
+                                                        podName: s.pod.name,
+                                                        connection: connection,
+                                                        sideName:
+                                                            names[selected],
+                                                        enabled: side.enabled,
+                                                        powerKnown:
+                                                            reading.power !=
+                                                            null,
+                                                        onPower:
+                                                            writable &&
+                                                                pending == null
+                                                            ? power
+                                                            : null,
+                                                      ),
                                                     if (tab == 0)
                                                       const SizedBox(
                                                         height: 16,
@@ -510,12 +407,44 @@ class _DashboardState extends State<Dashboard> {
                                                     if ((tab == 0 ||
                                                             historyTab) &&
                                                         names.length > 1)
-                                                      sideSelector(),
+                                                      SideSelector(
+                                                        names: names,
+                                                        selected: selected,
+                                                        onSelect:
+                                                            pending != null ||
+                                                                session?.busy ==
+                                                                    true
+                                                            ? null
+                                                            : (i) => setState(
+                                                                () {
+                                                                  selected = i;
+                                                                  selectedName =
+                                                                      names[i];
+                                                                },
+                                                              ),
+                                                      ),
                                                     if (historyTab)
                                                       const SizedBox(height: 4),
                                                     switch (tab) {
-                                                      0 => controls(),
-                                                      1 => statusTab(),
+                                                      0 => ControlsTab(
+                                                        hasTarget:
+                                                            reading.target !=
+                                                            null,
+                                                        side: side,
+                                                        current: current,
+                                                        unit: settings.unit,
+                                                        onFinish:
+                                                            settings
+                                                                .confirmTemperature
+                                                            ? null
+                                                            : finishLevel,
+                                                        onChange: !writable
+                                                            ? null
+                                                            : changeLevel,
+                                                      ),
+                                                      1 => StatusTab(
+                                                        session: s,
+                                                      ),
                                                       2 || 3 => SessionsTab(
                                                         key: ValueKey(
                                                           reading.historyKey,
@@ -532,17 +461,48 @@ class _DashboardState extends State<Dashboard> {
                                                             "°C",
                                                         reading: reading,
                                                       ),
-                                                      _ => preferences(),
+                                                      _ => SettingsTab(
+                                                        settings: settings,
+                                                        busy: s.busy,
+                                                        onSignOut: signOut,
+                                                        customIdle: customIdle,
+                                                        onCustomIdle: (v) =>
+                                                            setState(
+                                                              () => customIdle =
+                                                                  v,
+                                                            ),
+                                                        onIdle: changeIdle,
+                                                      ),
                                                     },
                                                     const SizedBox(height: 10),
                                                   ],
                                                 ),
                                                 Column(
                                                   children: [
-                                                    controlFeedback(),
+                                                    ControlFeedback(
+                                                      session: s,
+                                                      sideName: names[selected],
+                                                      pending: pending,
+                                                      confirmTemperature: settings
+                                                          .confirmTemperature,
+                                                      writable: writable,
+                                                      onCancel: () => setState(
+                                                        () => pending = null,
+                                                      ),
+                                                      onApply: () {
+                                                        final level = pending!;
+                                                        setState(
+                                                          () => pending = null,
+                                                        );
+                                                        s.change(
+                                                          reading,
+                                                          level: level,
+                                                        );
+                                                      },
+                                                    ),
                                                     if (tab == 4) ...[
                                                       const Divider(height: 1),
-                                                      settingsFooter(),
+                                                      const SettingsFooter(),
                                                     ],
                                                   ],
                                                 ),
@@ -565,504 +525,6 @@ class _DashboardState extends State<Dashboard> {
           ),
         ),
       ),
-    );
-  }
-
-  Widget controls() => Column(
-    children: [
-      if (reading.target == null)
-        const Padding(
-          padding: EdgeInsets.all(64),
-          child: Text('Target unavailable'),
-        )
-      else
-        LevelControl(
-          side: side,
-          current: current,
-          unit: settings.unit,
-          onFinish: settings.confirmTemperature
-              ? null
-              : (n) {
-                  if (!mounted ||
-                      tab != 0 ||
-                      session == null ||
-                      !writable ||
-                      pending == null) {
-                    return;
-                  }
-                  setState(() => pending = null);
-                  if (n != reading.target) session!.change(reading, level: n);
-                },
-          onChange: !writable
-              ? null
-              : (n) {
-                  setState(() => pending = n == reading.target ? null : n);
-                },
-        ),
-      const SizedBox(height: 25),
-      const Divider(height: 1),
-      const SizedBox(height: 16),
-      footer(),
-    ],
-  );
-  Widget header() => Row(
-    children: [
-      Expanded(
-        child: Wrap(
-          spacing: 10,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            Text(
-              session!.pod.name,
-              style: TextStyle(
-                fontSize: 20,
-                fontWeight: FontWeight.bold,
-                letterSpacing: -.6,
-              ),
-            ),
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(Icons.circle, size: 7, color: colors.onSurfaceVariant),
-                const SizedBox(width: 7),
-                Text(
-                  connection,
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: colors.onSurfaceVariant,
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
-      Semantics(
-        toggled: side.enabled,
-        label: '${names[selected]} side power',
-        child: OutlinedButton(
-          style: OutlinedButton.styleFrom(
-            minimumSize: const Size(52, 40),
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            padding: const EdgeInsets.symmetric(horizontal: 15),
-            backgroundColor: !side.enabled
-                ? colors.surfaceContainer
-                : day
-                ? const Color(0xffd7eee1)
-                : const Color(0xff31483f),
-            foregroundColor: !side.enabled
-                ? colors.onSurface
-                : day
-                ? const Color(0xff20553a)
-                : const Color(0xffb3e2c9),
-            side: BorderSide(
-              color: side.enabled ? const Color(0xff52725f) : colors.primary,
-            ),
-          ),
-          onPressed: writable && pending == null ? power : null,
-          child: Text(
-            reading.power == null
-                ? '—'
-                : side.enabled
-                ? 'On'
-                : 'Off',
-          ),
-        ),
-      ),
-    ],
-  );
-  Widget sideSelector() => Row(
-    spacing: 6,
-    children: [
-      for (int i = 0; i < names.length; i++)
-        Expanded(
-          child: Semantics(
-            selected: selected == i,
-            child: TextButton(
-              style: TextButton.styleFrom(
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                minimumSize: const Size(0, 38),
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                backgroundColor: i == selected
-                    ? colors.primary
-                    : colors.surfaceContainer,
-                foregroundColor: i == selected
-                    ? Colors.white
-                    : colors.onSurfaceVariant,
-              ),
-              onPressed: pending != null || session?.busy == true
-                  ? null
-                  : () => setState(() {
-                      selected = i;
-                      selectedName = names[i];
-                    }),
-              child: Text(names[i]),
-            ),
-          ),
-        ),
-    ],
-  );
-  Widget footer() => Row(
-    children: [
-      if (side.enabled && current != null)
-        Expanded(
-          child: Text.rich(
-            TextSpan(
-              text: 'Currently at ',
-              children: [
-                TextSpan(
-                  text: signed(current!),
-                  style: TextStyle(
-                    fontWeight: FontWeight.bold,
-                    color: colors.onSurface,
-                  ),
-                ),
-              ],
-            ),
-            textAlign: TextAlign.end,
-            style: TextStyle(fontSize: 13, color: colors.onSurfaceVariant),
-          ),
-        ),
-    ],
-  );
-  Widget box(Widget content) => DecoratedBox(
-    decoration: BoxDecoration(
-      color: colors.surface,
-      borderRadius: BorderRadius.circular(22),
-      border: Border.all(color: colors.outline),
-      boxShadow: [
-        BoxShadow(
-          color: Colors.black.withValues(alpha: day ? 0.10 : 0.32),
-          offset: const Offset(0, 20),
-          blurRadius: 50,
-        ),
-      ],
-    ),
-    child: Material(type: MaterialType.transparency, child: content),
-  );
-
-  static const idleOptions = {
-    0: 'Never',
-    5: '5 minutes',
-    15: '15 minutes',
-    30: '30 minutes',
-    60: '60 minutes',
-  };
-  bool customIdle = false;
-  Widget idleChoice() => DropdownButton<int>(
-    value: customIdle || !idleOptions.containsKey(settings.idleMinutes)
-        ? -1
-        : settings.idleMinutes,
-    items: [
-      for (final option in idleOptions.entries)
-        DropdownMenuItem(value: option.key, child: Text(option.value)),
-      const DropdownMenuItem(value: -1, child: Text('Custom…')),
-    ],
-    onChanged: (v) {
-      if (v == null) return;
-      setState(() => customIdle = v == -1);
-      if (v >= 0) changeIdle(v);
-    },
-  );
-  Widget preferences() {
-    Widget toggle(String label, bool value, ValueChanged<bool> setValue) =>
-        SwitchListTile(
-          key: ValueKey(label),
-          contentPadding: EdgeInsets.zero,
-          title: Text(
-            label,
-            style: TextStyle(fontSize: 13, color: colors.onSurfaceVariant),
-          ),
-          value: value,
-          activeTrackColor: colors.primary,
-          activeThumbColor: Colors.white,
-          inactiveThumbColor: day
-              ? const Color(0xff455469)
-              : const Color(0xffe0e7f2),
-          inactiveTrackColor: day
-              ? const Color(0xffdfe5ee)
-              : const Color(0xff384557),
-          trackOutlineColor: WidgetStateProperty.resolveWith(
-            (states) => states.contains(WidgetState.selected)
-                ? Colors.transparent
-                : day
-                ? const Color(0xff75849a)
-                : const Color(0xff8d9eb6),
-          ),
-          onChanged: setValue,
-        );
-    Widget row(String label, Widget options) => Padding(
-      padding: const EdgeInsets.symmetric(vertical: 6),
-      child: SizedBox(
-        width: double.infinity,
-        child: Wrap(
-          alignment: WrapAlignment.spaceBetween,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          spacing: 10,
-          children: [
-            Text(
-              label,
-              style: TextStyle(fontSize: 13, color: colors.onSurfaceVariant),
-            ),
-            options,
-          ],
-        ),
-      ),
-    );
-    Widget group(
-      List<String> labels,
-      String choice,
-      ValueChanged<String> pick,
-    ) => DecoratedBox(
-      decoration: BoxDecoration(
-        color: colors.surfaceContainer,
-        borderRadius: BorderRadius.circular(24),
-      ),
-      child: Wrap(
-        children: [
-          for (final label in labels)
-            Semantics(
-              selected: choice == label,
-              child: TextButton(
-                style: TextButton.styleFrom(
-                  minimumSize: const Size(44, 36),
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  backgroundColor: choice == label ? colors.primary : null,
-                  foregroundColor: choice == label
-                      ? Colors.white
-                      : colors.onSurfaceVariant,
-                ),
-                onPressed: () => pick(label),
-                child: Text(label),
-              ),
-            ),
-        ],
-      ),
-    );
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Column(
-        children: [
-          if (storageNotice != null) SelectableText(storageNotice!),
-          if (settings.problem != null)
-            Text(settings.problem!, style: TextStyle(color: colors.error)),
-          row(
-            'Color',
-            Wrap(
-              children: [
-                for (final entry in accents.entries)
-                  IconButton(
-                    tooltip: entry.key,
-                    style: IconButton.styleFrom(
-                      minimumSize: const Size.square(40),
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      padding: const EdgeInsets.all(3),
-                    ),
-                    onPressed: () => settings.setAccent(entry.value),
-                    icon: Container(
-                      width: 34,
-                      height: 34,
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        border: Border.all(
-                          width: 2,
-                          color: colors.primary == entry.value
-                              ? entry.value
-                              : Colors.transparent,
-                        ),
-                      ),
-                      child: CircleAvatar(
-                        radius: 13,
-                        backgroundColor: entry.value,
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-          row(
-            'Temperature',
-            group(temperatureUnits, settings.unit, settings.setUnit),
-          ),
-          row(
-            'Display mode',
-            group(
-              displayModes.keys.toList(),
-              settings.displayMode,
-              settings.setDisplayMode,
-            ),
-          ),
-          toggle(
-            'Confirm before turning Pod on or off',
-            settings.confirmPower,
-            settings.setConfirmPower,
-          ),
-          toggle(
-            'Confirm temperature changes',
-            settings.confirmTemperature,
-            settings.setConfirmTemperature,
-          ),
-          row('Sign out when idle', idleChoice()),
-          if (customIdle || !idleOptions.containsKey(settings.idleMinutes))
-            TextFormField(
-              initialValue: settings.idleMinutes == 0
-                  ? ''
-                  : settings.idleMinutes.toString(),
-              keyboardType: TextInputType.number,
-              decoration: const InputDecoration(
-                labelText: 'Custom minutes (5–1440)',
-              ),
-              autovalidateMode: AutovalidateMode.onUserInteraction,
-              validator: (text) {
-                final n = int.tryParse(text ?? '');
-                return n != null && n >= 5 && n <= 1440
-                    ? null
-                    : 'Enter 5 to 1440 minutes';
-              },
-              onChanged: (text) {
-                final n = int.tryParse(text);
-                if (n != null && n >= 5 && n <= 1440) changeIdle(n);
-              },
-            ),
-          row(
-            'Account',
-            OutlinedButton.icon(
-              onPressed: session!.busy ? null : signOut,
-              icon: const Icon(Icons.logout, size: 18),
-              label: const Text('Sign out'),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget statusTab() {
-    final pod = session!.pod;
-    final info = pod.details;
-    String when(DateTime t) {
-      final local = t.toLocal();
-      return '${MaterialLocalizations.of(context).formatCompactDate(local)} · ${TimeOfDay.fromDateTime(local).format(context)}';
-    }
-
-    String? stamp(String key) {
-      final t = DateTime.tryParse(info[key]?.toString() ?? '');
-      return t == null ? null : when(t);
-    }
-
-    String? flag(dynamic v, [String yes = 'Yes', String no = 'No']) =>
-        v is bool ? (v ? yes : no) : null;
-    Widget section(
-      String heading,
-      Map<String, String?> values, {
-      bool refresh = false,
-    }) {
-      final rows = values.entries
-          .where((e) => e.value != null && e.value!.isNotEmpty)
-          .toList();
-      if (rows.isEmpty) return const SizedBox.shrink();
-      return Container(
-        margin: const EdgeInsets.only(top: 8),
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-        decoration: BoxDecoration(
-          color: colors.surfaceContainer,
-          borderRadius: BorderRadius.circular(16),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    heading,
-                    style: const TextStyle(
-                      fontWeight: FontWeight.w600,
-                      fontSize: 16,
-                    ),
-                  ),
-                ),
-                if (refresh)
-                  IconButton(
-                    tooltip: 'Refresh Pod',
-                    onPressed: session!.busy ? null : session!.refresh,
-                    icon: const Icon(Icons.refresh),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 10),
-            LayoutBuilder(
-              builder: (context, c) {
-                final columns =
-                    c.maxWidth >= 420 &&
-                        MediaQuery.textScalerOf(context).scale(14) <= 18
-                    ? 2
-                    : 1;
-                return Wrap(
-                  spacing: 14,
-                  runSpacing: 8,
-                  children: [
-                    for (final row in rows)
-                      SizedBox(
-                        width: (c.maxWidth - (columns - 1) * 14) / columns,
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              row.key,
-                              style: TextStyle(
-                                color: colors.onSurfaceVariant,
-                                fontSize: 12,
-                              ),
-                            ),
-                            Text(
-                              row.value!,
-                              style: const TextStyle(
-                                fontWeight: FontWeight.w500,
-                                fontSize: 15,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                  ],
-                );
-              },
-            ),
-          ],
-        ),
-      );
-    }
-
-    return Column(
-      children: [
-        section('Pod hardware', {
-          'Model': pod.model,
-          'Bed size': info['bedSize']?.toString(),
-          'Water':
-              flag(pod.water, 'Water present', 'Low or absent') ?? 'Unknown',
-          'Temperature control': flag(
-            info['isTemperatureAvailable'],
-            'Available',
-            'Unavailable',
-          ),
-          'Priming': flag(info['priming'], 'In progress', 'Not running'),
-          'Needs priming': flag(info['needsPriming']),
-          'Last primed': stamp('lastPrime'),
-        }, refresh: true),
-        section('Connectivity & firmware', {
-          'Connection': session!.error != null
-              ? 'Stale'
-              : flag(pod.online, 'Online', 'Offline') ?? 'Unknown',
-          'Last heard': stamp('lastHeard'),
-          'Firmware': info['firmwareVersion']?.toString(),
-          'Firmware updating': flag(info['firmwareUpdating']),
-          'Pod time zone': info['timezone']?.toString(),
-        }),
-      ],
     );
   }
 }
