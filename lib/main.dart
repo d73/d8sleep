@@ -122,7 +122,8 @@ class _DashboardState extends State<Dashboard> {
   int idle = 0;
   String displayMode = 'System';
   String unit = 'Off';
-  Timer? idleTimer;
+  Timer? idleTimer, expiryTimer;
+  bool locked = false;
   late final store = widget.loginStore ?? LoginStore(appFolder);
   bool stay = true;
   bool confirmPower = true;
@@ -130,29 +131,36 @@ class _DashboardState extends State<Dashboard> {
   final chartPrefs = ChartPrefs();
   bool restore = true;
   bool signingOut = false;
+  String? settingsProblem;
   File? get settingsFile =>
       appFolder == null ? null : File('${appFolder!.path}/config.jsonc');
   @override
   void initState() {
     super.initState();
-    final file = settingsFile;
-    if (file == null) return;
-    final source = file.existsSync()
-        ? file
-        : File('${localFolder?.path}/settings.json');
-    if (!source.existsSync()) {
-      return;
+    if (store.folder != null) {
+      expiryTimer = Timer.periodic(const Duration(minutes: 1), (_) async {
+        try {
+          await store.expireIfDue();
+        } on Exception {
+          if (mounted) {
+            setState(
+              () => settingsProblem = 'Could not check the saved login expiry.',
+            );
+          }
+        }
+      });
     }
+    final file = settingsFile;
+    if (file == null || !file.existsSync()) return;
     try {
-      final prefs = decodeConfig(source.readAsStringSync());
+      final prefs = decodeConfig(file.readAsStringSync());
       if (prefs is! Map) return;
       stay = prefs['stayLoggedIn'] != false;
+      locked = prefs['idleLocked'] == true;
       confirmPower = prefs['confirmPower'] != false;
       confirmTemperature = prefs['confirmTemperature'] != false;
       chartPrefs.load(prefs['charts']);
-      if (!identical(source, file)) {
-        file.writeAsStringSync(jsonEncode(prefs));
-      }
+
       if (['Off', '°C', '°F'].contains(prefs['unit'])) unit = prefs['unit'];
       final minutes = prefs['idle'];
       if (minutes is int && minutes >= 5 && minutes <= 1440) idle = minutes;
@@ -164,9 +172,9 @@ class _DashboardState extends State<Dashboard> {
         widget.onMode(displayModes[displayMode]!);
       });
     } on FileSystemException {
-      return;
+      settingsProblem = 'Could not read config.jsonc.';
     } on FormatException {
-      return;
+      settingsProblem = 'Invalid config.jsonc. Using defaults.';
     }
   }
 
@@ -178,6 +186,7 @@ class _DashboardState extends State<Dashboard> {
       file.writeAsStringSync(
         const JsonEncoder.withIndent('  ').convert({
           'stayLoggedIn': stay,
+          if (locked) 'idleLocked': true,
           'confirmPower': confirmPower,
           'confirmTemperature': confirmTemperature,
           'charts': chartPrefs.toJson(),
@@ -190,10 +199,16 @@ class _DashboardState extends State<Dashboard> {
           'idle': idle,
         }),
       );
+      if (settingsProblem != null && mounted) {
+        setState(() => settingsProblem = null);
+      }
     } on FileSystemException {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Could not save display settings.')),
-      );
+      if (mounted) {
+        setState(
+          () => settingsProblem =
+              'Could not save config.jsonc. Changes are temporary.',
+        );
+      }
     }
   }
 
@@ -203,7 +218,12 @@ class _DashboardState extends State<Dashboard> {
     idleTimer = Timer(Duration(minutes: idle), () {
       if (!mounted || session == null) return;
       Navigator.of(context).popUntil((route) => route.isFirst);
-      signOut();
+      setState(() {
+        locked = true;
+        restore = false;
+        disconnect();
+      });
+      saveSettings();
     });
   }
 
@@ -242,6 +262,10 @@ class _DashboardState extends State<Dashboard> {
   String selectedName = 'Left';
 
   void connected(PodSession result) {
+    if (locked) {
+      locked = false;
+      saveSettings();
+    }
     session = result..addListener(sync);
     selectedName = names.first;
     sync();
@@ -295,6 +319,7 @@ class _DashboardState extends State<Dashboard> {
 
   @override
   void dispose() {
+    expiryTimer?.cancel();
     disconnect();
     super.dispose();
   }
@@ -420,6 +445,7 @@ class _DashboardState extends State<Dashboard> {
       return SignInPage(
         store: store,
         restore: restore,
+        locked: locked,
         stay: stay,
         onStay: (value) {
           setState(() => stay = value);
@@ -912,6 +938,9 @@ class _DashboardState extends State<Dashboard> {
       padding: const EdgeInsets.symmetric(vertical: 4),
       child: Column(
         children: [
+          if (storageNotice != null) SelectableText(storageNotice!),
+          if (settingsProblem != null)
+            Text(settingsProblem!, style: TextStyle(color: colors.error)),
           row(
             'Color',
             Wrap(

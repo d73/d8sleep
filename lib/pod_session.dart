@@ -23,17 +23,17 @@ class PodSession extends ChangeNotifier {
     if (!pod.sides.contains(reading) || _disposed) {
       throw StateError('No active side');
     }
-    final warnings = <String>[];
+    final warnings = <String>{};
     var archived = <Night>[];
     var recent = <Night>[];
     try {
-      archived = await reading.archive();
+      archived = await reading.archive(warn: warnings.add);
     } catch (_) {
       warnings.add('Local history unavailable.');
     }
     if (!_disposed) {
       try {
-        recent = await _api.intervals(reading);
+        recent = await _api.intervals(reading, warn: warnings.add);
       } catch (_) {
         warnings.add('Could not refresh recent sessions.');
       }

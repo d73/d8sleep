@@ -32,22 +32,29 @@ class Reading {
   final String? mode;
   final num? target, current;
   String get historyKey => archiveKey(_user, name);
-  Future<List<Night>> archive() async {
-    final legacy = localFolder;
-    final current = appFolder;
+  Future<List<Night>> archive({HistoryWarning? warn}) async {
     final user = Uri.decodeComponent(_user);
-    final side = name.toLowerCase();
-    final old = await archivedNights(
-      legacy == null ? null : Directory('${legacy.path}/sessions'),
-      side,
-      user,
-    );
-    final local = await archivedNights(
-      current == null ? null : Directory('${current.path}/data'),
-      side,
-      user,
-    );
-    return combineNights(old, local);
+    final folders = [
+      if (localFolder case final Directory legacy)
+        Directory('${legacy.path}/sessions'),
+      for (final root in [portableSource, appFolder].whereType<Directory>())
+        Directory('${root.path}/data'),
+    ];
+    var nights = <Night>[];
+    for (final folder in folders) {
+      try {
+        final records = await archivedNights(
+          folder,
+          name.toLowerCase(),
+          user,
+          warn: warn,
+        );
+        nights = combineNights(nights, records);
+      } on FileSystemException {
+        warn?.call('Local history unavailable.');
+      }
+    }
+    return nights;
   }
 
   bool? get power => mode == null ? null : mode != 'off';
@@ -86,7 +93,33 @@ class Pod {
 }
 
 class EightApi {
-  EightApi(this._http);
+  EightApi(this._http, {Map<String, String>? environment}) {
+    final env = environment ?? Platform.environment;
+    _clientId =
+        env['EIGHT_CLIENT_ID'] ??
+        const String.fromEnvironment(
+          'EIGHT_CLIENT_ID',
+          defaultValue: _publicId,
+        );
+    _clientSecret =
+        env['EIGHT_CLIENT_SECRET'] ??
+        const String.fromEnvironment(
+          'EIGHT_CLIENT_SECRET',
+          defaultValue: _publicSecret,
+        );
+  }
+  late String _clientId, _clientSecret;
+  int _generation = 0;
+  void _validateClient() {
+    if (_clientId.trim().isEmpty ||
+        _clientSecret.trim().isEmpty ||
+        ((_clientId == _publicId) != (_clientSecret == _publicSecret))) {
+      throw const PodError(
+        'Set both Eight Sleep client overrides or remove both.',
+      );
+    }
+  }
+
   final http.Client _http;
   String? _token;
   String? _refresh;
@@ -100,6 +133,7 @@ class EightApi {
     final token = auth['access_token'];
     if (token is! String || token.trim().isEmpty || _closed) throw _invalid;
     _token = token;
+    _generation++;
     final refresh = auth['refresh_token'];
     if (refresh is String && refresh.isNotEmpty) {
       _refresh = refresh;
@@ -112,10 +146,14 @@ class EightApi {
         : DateTime.now().add(Duration(seconds: seconds - 60));
   }
 
+  Future<void> _refreshOnce() =>
+      _renewing ??= _renew().whenComplete(() => _renewing = null);
+
   Future<void> _renew() async {
+    _validateClient();
     final auth = await _request('POST', 'https://auth-api.8slp.net/v1/tokens', {
-      'client_id': _publicId,
-      'client_secret': _publicSecret,
+      'client_id': _clientId,
+      'client_secret': _clientSecret,
       'grant_type': 'refresh_token',
       'refresh_token': _refresh,
     });
@@ -125,7 +163,7 @@ class EightApi {
 
   Future<int> resume(String refresh) async {
     _refresh = refresh;
-    await _renew();
+    await _refreshOnce();
     return _discover();
   }
 
@@ -135,44 +173,69 @@ class EightApi {
   static const _app = 'https://app-api.8slp.net/v1';
 
   Future<Json> _request(String method, String url, [Json? body]) async {
-    final request = http.Request(method, Uri.parse(url))
-      ..followRedirects = false;
-    request.headers['Accept'] = 'application/json';
-    if (method != 'POST') {
-      if (_refresh != null && _expires?.isBefore(DateTime.now()) == true) {
-        await (_renewing ??= _renew().whenComplete(() => _renewing = null));
+    var renewed = false;
+    if (method != 'POST' &&
+        _refresh != null &&
+        (_renewing != null || _expires?.isBefore(DateTime.now()) == true)) {
+      await _refreshOnce();
+      renewed = true;
+    }
+    while (true) {
+      if (_closed) throw const PodError('Session closed.');
+      final generation = _generation;
+      final request = http.Request(method, Uri.parse(url))
+        ..followRedirects = false;
+      request.headers['Accept'] = 'application/json';
+      if (method != 'POST') {
+        if (_token == null) throw const PodError('Sign in again.');
+        request.headers['Authorization'] = 'Bearer $_token';
       }
-      if (_token == null) throw const PodError('Sign in again.');
-      request.headers['Authorization'] = 'Bearer $_token';
-    }
-    if (body != null) {
-      request.headers['Content-Type'] = 'application/json';
-      request.bodyBytes = utf8.encode(jsonEncode(body));
-    }
-    try {
-      final response = await _http
-          .send(request)
-          .then(http.Response.fromStream)
-          .timeout(const Duration(seconds: 20));
-      if ([401, 403].contains(response.statusCode)) {
-        _token = null;
+      if (body != null) {
+        request.headers['Content-Type'] = 'application/json';
+        request.bodyBytes = utf8.encode(jsonEncode(body));
+      }
+      final response = await _send(request);
+      if (response.statusCode == 401 || response.statusCode == 403) {
+        // A late rejection can belong to an access token already replaced by
+        // another request. Share its renewal, even when token strings repeat.
+        if (method == 'GET' && !renewed && !_closed && _refresh != null) {
+          renewed = true;
+          if (generation == _generation || _renewing != null) {
+            await _refreshOnce();
+          }
+          continue;
+        }
         throw const PodError('Access denied or expired. Sign in again.');
       }
       if (response.statusCode < 200 || response.statusCode >= 300) {
         throw PodError('Eight Sleep returned HTTP ${response.statusCode}.');
       }
       if (method == 'PUT') return {};
-      final result = jsonDecode(utf8.decode(response.bodyBytes));
-      if (result is! Json) throw _invalid;
-      return result;
-    } on PodError {
-      rethrow;
-    } on FormatException {
-      throw _invalid;
-    } catch (_) {
-      throw const PodError(
-        'Could not reach Eight Sleep. Check your connection.',
-      );
+      try {
+        final result = jsonDecode(utf8.decode(response.bodyBytes));
+        if (result is! Json) throw _invalid;
+        return result;
+      } on FormatException {
+        throw _invalid;
+      }
+    }
+  }
+
+  Future<http.Response> _send(http.Request request) async {
+    const offline = PodError(
+      'Could not reach Eight Sleep. Check your connection.',
+    );
+    try {
+      return await _http
+          .send(request)
+          .then(http.Response.fromStream)
+          .timeout(const Duration(seconds: 20));
+    } on TimeoutException {
+      throw const PodError('Eight Sleep timed out. Try again.');
+    } on http.ClientException {
+      throw offline;
+    } on IOException {
+      throw offline;
     }
   }
 
@@ -183,9 +246,14 @@ class EightApi {
     String? clientSecret,
   }) async {
     _token = null;
+    if (clientId != null || clientSecret != null) {
+      _clientId = clientId ?? '';
+      _clientSecret = clientSecret ?? '';
+    }
+    _validateClient();
     final auth = await _request('POST', 'https://auth-api.8slp.net/v1/tokens', {
-      'client_id': clientId ?? _publicId,
-      'client_secret': clientSecret ?? _publicSecret,
+      'client_id': _clientId,
+      'client_secret': _clientSecret,
       'grant_type': 'password',
       'username': email.trim(),
       'password': password,
@@ -279,7 +347,7 @@ class EightApi {
     );
   }
 
-  Future<List<Night>> intervals(Reading reading) async {
+  Future<List<Night>> intervals(Reading reading, {HistoryWarning? warn}) async {
     final data = await _request(
       'GET',
       '$_client/users/${reading._user}/intervals',
@@ -288,6 +356,9 @@ class EightApi {
     if (items is! List) throw _invalid;
     final nights = items.map((v) => Night.parse(v)).whereType<Night>().toList()
       ..sort((a, b) => b.start.compareTo(a.start));
+    if (nights.length != items.length) {
+      warn?.call('Some Eight Sleep sessions have invalid timestamps or data.');
+    }
     if (nights.isEmpty || nights.every((n) => n.score != null)) return nights;
     // The intervals endpoint often reports 0. Trends supply a daily score
     // for the matching main session only, never for every nap that day.

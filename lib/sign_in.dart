@@ -1,11 +1,12 @@
 import 'login_store.dart';
+import 'history.dart' show storageNotice;
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 
 import 'eight_api.dart';
 import 'pod_session.dart';
 
-const versionLabel = 'Version 0.12';
+const versionLabel = 'Version 0.13';
 
 class SignInPage extends StatefulWidget {
   const SignInPage({
@@ -14,12 +15,14 @@ class SignInPage extends StatefulWidget {
     required this.store,
     required this.restore,
     required this.stay,
+    required this.locked,
     required this.onStay,
     required this.onConnected,
   });
   final http.Client Function()? clientFactory;
   final LoginStore store;
   final bool restore, stay;
+  final bool locked;
   final ValueChanged<bool> onStay;
   final ValueChanged<PodSession> onConnected;
   @override
@@ -55,12 +58,19 @@ class _SignInPageState extends State<SignInPage> {
   Future<void> restoreLogin() async {
     final firstFrame = Future<void>.delayed(const Duration(milliseconds: 350));
     try {
-      final login = widget.stay ? await widget.store.read() : null;
-      if (!mounted || login == null) return;
+      final login = await widget.store.read();
+      if (!mounted) return;
+      if (login == null) {
+        if (widget.store.expired) {
+          error = 'Saved login expired after 30 days. Sign in again.';
+        }
+        return;
+      }
+      if (!widget.stay || widget.locked) return;
       hasSavedLogin = true;
       final store = widget.store;
       api.onRotation = (token) =>
-          store.save((refresh: token, device: login.device));
+          store.save((refresh: token, device: login.device), rotation: true);
       final count = await api.resume(login.refresh);
       if (!mounted) return;
       index = api.deviceIndex(login.device);
@@ -72,6 +82,8 @@ class _SignInPageState extends State<SignInPage> {
       }
       final pod = await api.read(index);
       if (!mounted) return;
+      // Only successful Pod access counts as a sign-in.
+      await store.save((refresh: api.refreshToken!, device: login.device));
       await firstFrame;
       if (!mounted) return;
       transferred = true;
@@ -130,7 +142,7 @@ class _SignInPageState extends State<SignInPage> {
           if (token == null) throw const FormatException();
           await store.save((refresh: token, device: device));
           api.onRotation = (token) =>
-              store.save((refresh: token, device: device));
+              store.save((refresh: token, device: device), rotation: true);
         } catch (_) {
           if (mounted) {
             // Avoid restoring an older account if saving its replacement failed.
@@ -200,6 +212,12 @@ class _SignInPageState extends State<SignInPage> {
                       mainAxisSize: MainAxisSize.min,
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
+                        if (storageNotice != null)
+                          SelectableText(storageNotice!),
+                        if (widget.locked)
+                          const Text(
+                            'Signed out after inactivity. Please sign in again.',
+                          ),
                         if (devices == 0) ...[
                           const Text(
                             'Sign in directly to Eight Sleep. Your password is not saved.',
@@ -236,19 +254,6 @@ class _SignInPageState extends State<SignInPage> {
                                 ? null
                                 : (value) {
                                     widget.onStay(value!);
-                                    if (!value) {
-                                      hasSavedLogin = false;
-                                      widget.store.clear().catchError((
-                                        Object _,
-                                      ) {
-                                        if (mounted) {
-                                          setState(
-                                            () => error =
-                                                'Could not remove the previous login.',
-                                          );
-                                        }
-                                      });
-                                    }
                                   },
                           ),
                         ] else if (devices > 1) ...[
@@ -288,7 +293,7 @@ class _SignInPageState extends State<SignInPage> {
                     ),
                   ),
                   actions: [
-                    if (hasSavedLogin && widget.stay)
+                    if (hasSavedLogin && widget.stay && !widget.locked)
                       TextButton(
                         onPressed: busy ? null : retrySavedLogin,
                         child: const Text('Retry saved login'),

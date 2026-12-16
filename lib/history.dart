@@ -5,6 +5,10 @@ import 'package:crypto/crypto.dart';
 typedef RecordMap = Map<String, dynamic>;
 
 Directory? appFolder;
+Directory? portableSource;
+String? storageNotice;
+
+typedef HistoryWarning = void Function(String message);
 
 Directory? get localFolder {
   final base = Platform.environment['LOCALAPPDATA'];
@@ -28,10 +32,10 @@ class Night {
   static Night? parse(dynamic raw, [dynamic fallback]) {
     if (raw is! RecordMap || raw['ts'] is! String) return null;
     final date = DateTime.tryParse(raw['ts']);
-    if (date == null || !date.isUtc) return null;
+    if (date == null) return null;
     final value = raw['score'];
     final score = value is num && value > 0 ? value : fallback;
-    return Night(raw, date, score is num && score > 0 ? score : null);
+    return Night(raw, date.toUtc(), score is num && score > 0 ? score : null);
   }
 
   num? duration(String key) {
@@ -58,8 +62,9 @@ String archiveKey(String user, String identity) {
 Future<List<Night>> archivedNights(
   Directory? directory,
   String side,
-  String user,
-) async {
+  String user, {
+  HistoryWarning? warn,
+}) async {
   if (directory == null || !await directory.exists()) return [];
   final result = <String, Night>{};
   await for (final file in directory.list(followLinks: false)) {
@@ -70,15 +75,18 @@ Future<List<Night>> archivedNights(
       final record = jsonDecode(await file.readAsString());
       if (record is! RecordMap || record['side'] != side) continue;
       final night = Night.parse(record['interval'], record['score']);
-      if (night == null ||
-          !name.endsWith('-${archiveKey(user, night.identity)}.json')) {
+      if (night == null) {
+        warn?.call('Some local sessions have invalid timestamps or data.');
+        continue;
+      }
+      if (!name.endsWith('-${archiveKey(user, night.identity)}.json')) {
         continue;
       }
       result[night.identity] = night;
     } on FormatException {
-      continue;
+      warn?.call('Some local sessions could not be decoded.');
     } on FileSystemException {
-      continue;
+      warn?.call('Some local sessions could not be read.');
     }
   }
   return result.values.toList();

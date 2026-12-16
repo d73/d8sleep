@@ -17,7 +17,7 @@ class MemoryLogin extends LoginStore {
   @override
   Future<SavedLogin?> read() async => saved;
   @override
-  Future<void> save(SavedLogin login) async {
+  Future<void> save(SavedLogin login, {bool rotation = false}) async {
     saved = login;
   }
 
@@ -37,6 +37,10 @@ class FakePod {
   bool ignore = false;
   bool expired = false;
   bool redirect = false;
+  int rejectReads = 0, readCode = 401, deniedWrites = 0;
+  int? authRejection;
+  bool invalidHistory = false;
+  final clientPairs = <(String, String)>[];
   String? offlinePath;
 
   late final client = MockClient((request) async {
@@ -48,6 +52,13 @@ class FakePod {
       expect(request.headers.containsKey('Authorization'), isFalse);
       if (redirect) return http.Response('private response', 307);
       final body = jsonDecode(request.body);
+      clientPairs.add((
+        body['client_id'] as String,
+        body['client_secret'] as String,
+      ));
+      if (authRejection != null) {
+        return http.Response('private response', authRejection!);
+      }
       if (body['grant_type'] == 'refresh_token') {
         expect(body.containsKey('password'), isFalse);
         expect(
@@ -63,6 +74,15 @@ class FakePod {
       });
     }
     expect(request.headers['Authorization'], 'Bearer fixture-token');
+    if (request.method == 'GET' && rejectReads > 0) {
+      rejectReads--;
+      return http.Response('denied', readCode);
+    }
+    if (request.method == 'PUT' && deniedWrites > 0) {
+      deniedWrites--;
+      writes++;
+      return http.Response('denied', 403);
+    }
     if (expired) return http.Response('private response', 401);
     if (path == '/v1/users/me') {
       return json({
@@ -95,6 +115,7 @@ class FakePod {
     if (path.endsWith('/intervals')) {
       return json({
         'intervals': [
+          if (invalidHistory) {'ts': 'invalid'},
           {'id': 'sleep0', 'ts': '2026-12-11T02:12:00Z', 'score': 73},
           {
             'id': 'sleep1',
@@ -213,7 +234,7 @@ void main() {
       await tester.pumpWidget(
         SleepApp(clientFactory: () => fake.client, loginStore: store),
       );
-      expect(find.text('Version 0.12'), findsOneWidget);
+      expect(find.text('Version 0.13'), findsOneWidget);
       await tester.pumpAndSettle();
       Future<void> tap(String text) async {
         await tester.tap(find.text(text));
@@ -403,7 +424,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Settings'));
     await tester.pumpAndSettle();
-    expect(find.text('Version 0.12'), findsOneWidget);
+    expect(find.text('Version 0.13'), findsOneWidget);
     expect(
       tester.getCenter(find.text('Account')).dy,
       greaterThan(tester.getCenter(find.text('Sign out when idle')).dy),
@@ -411,7 +432,7 @@ void main() {
     expect(find.byTooltip('https://github.com/d73/d8sleep'), findsOneWidget);
     expect(
       tester.getCenter(find.text('GitHub')).dx,
-      greaterThan(tester.getCenter(find.text('Version 0.12')).dx),
+      greaterThan(tester.getCenter(find.text('Version 0.13')).dx),
     );
     Brightness current() =>
         Theme.of(tester.element(find.text('Display mode'))).brightness;
@@ -573,6 +594,109 @@ void main() {
     expect(session.error, contains('Sign in again'));
     expect(session.error, isNot(contains('private response')));
     expect(session.canChange, false);
+  });
+  for (final code in [401, 403]) {
+    test(
+      'GET $code refreshes once and retries, PUT is never replayed',
+      () async {
+        final fake = FakePod()..readCode = code;
+        final session = await fake.start();
+        fake.rejectReads = 1;
+        await session.refresh();
+        expect(session.error, isNull);
+        expect(fake.renewals, 1);
+        fake.deniedWrites = 1;
+        await session.change(session.pod.sides.first, level: 4);
+        expect(session.error, contains('unconfirmed'));
+        expect(fake.writes, 1);
+        expect(fake.renewals, 1);
+        fake.rejectReads = 2;
+        await session.refresh();
+        expect(session.error, contains('Sign in again'));
+        expect(fake.renewals, 2);
+      },
+    );
+    testWidgets(
+      'rejected login $code and opting out keep the encrypted record',
+      (tester) async {
+        final fake = FakePod()..authRejection = code;
+        const saved = (refresh: 'fixture-refresh', device: 'pod');
+        final store = MemoryLogin()..saved = saved;
+        await tester.pumpWidget(
+          SleepApp(clientFactory: () => fake.client, loginStore: store),
+        );
+        await tester.pumpAndSettle();
+        expect(store.saved, saved);
+        expect(fake.clientPairs.length, 1);
+        await tester.tap(find.text('Stay logged in'));
+        await tester.pumpAndSettle();
+        await tester.enterText(
+          find.byType(TextField).first,
+          'test@example.com',
+        );
+        await tester.enterText(find.byType(TextField).last, 'test');
+        await tester.tap(find.text('Sign in'));
+        await tester.pumpAndSettle();
+        expect(store.saved, saved);
+        expect(fake.clientPairs.length, 2);
+        expect(fake.writes, 0);
+        await tester.pumpWidget(const SizedBox());
+      },
+    );
+  }
+
+  test('concurrent reads share renewal and client overrides', () async {
+    final fake = FakePod();
+    final api = EightApi(
+      fake.client,
+      environment: {'EIGHT_CLIENT_ID': 'custom', 'EIGHT_CLIENT_SECRET': 'pair'},
+    );
+    addTearDown(api.close);
+    await api.signIn('test@example.com', 'test');
+    fake.rejectReads = 2;
+    await Future.wait([api.read(0), api.read(0)]);
+    expect(fake.renewals, 1);
+    expect(fake.clientPairs, [('custom', 'pair'), ('custom', 'pair')]);
+  });
+  test('programming errors are not reported as offline', () async {
+    final api = EightApi(
+      MockClient((_) async => throw StateError('unexpected')),
+    );
+    addTearDown(api.close);
+    await expectLater(api.signIn('test@example.com', 'test'), throwsStateError);
+  });
+  test(
+    'malformed history reports a warning and retains other nights',
+    () async {
+      final fake = FakePod()..invalidHistory = true;
+      final session = await fake.start();
+      final history = await session.history(session.pod.sides.first);
+      expect(history.nights.length, 2);
+      expect(history.warning, contains('invalid timestamps'));
+    },
+  );
+  testWidgets('idle lock requires another sign-in but preserves the token', (
+    tester,
+  ) async {
+    final fake = FakePod();
+    final store = MemoryLogin()
+      ..saved = (refresh: 'fixture-refresh', device: 'pod');
+    await tester.pumpWidget(
+      SleepApp(clientFactory: () => fake.client, loginStore: store),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Settings'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Never'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('5 minutes').last);
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(minutes: 5));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Signed out after inactivity'), findsOneWidget);
+    expect(find.text('Retry saved login'), findsNothing);
+    expect(store.saved?.refresh, 'rotated');
+    await tester.pumpWidget(const SizedBox());
   });
   test('redirects fail without exposing the response', () async {
     final fake = FakePod()..redirect = true;

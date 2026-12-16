@@ -1,0 +1,116 @@
+import 'dart:convert';
+import 'dart:io';
+import 'package:d8sleep/history.dart';
+import 'package:d8sleep/login_store.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  const channel = MethodChannel('d8sleep/session');
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  late Directory folder;
+  late DateTime now;
+  late File file;
+  const login = (refresh: 'test-refresh', device: 'test-device');
+  LoginStore open() => LoginStore(folder, clock: () => now);
+  setUp(() async {
+    now = DateTime.utc(2026, 10, 1);
+    folder = await Directory.systemTemp.createTemp('d8-test-');
+    file = File('${folder.path}/data/session.enc');
+    messenger.setMockMethodCallHandler(
+      channel,
+      (call) async => call.arguments as Uint8List,
+    );
+  });
+  tearDown(() async {
+    messenger.setMockMethodCallHandler(channel, null);
+    await folder.delete(recursive: true);
+    appFolder = null;
+    portableSource = null;
+    storageNotice = null;
+  });
+  test(
+    'expiry is inclusive at 30 days and rotation does not extend it',
+    () async {
+      final store = open();
+      await store.save(login);
+      now = now.add(const Duration(days: 29, hours: 23, minutes: 59));
+      await store.save((refresh: 'new', device: login.device), rotation: true);
+      expect((await open().read())?.refresh, 'new');
+      now = now.add(const Duration(minutes: 1));
+      final next = open();
+      expect(await next.read(), isNull);
+      expect(next.expired, isTrue);
+      expect(file.existsSync(), isFalse);
+    },
+  );
+  test(
+    'successful sign-in restarts expiry and an older window respects it',
+    () async {
+      final first = open();
+      await first.save(login);
+      now = now.add(const Duration(days: 25));
+      final second = open();
+      await second.save(login);
+      now = now.add(const Duration(days: 5));
+      await first.expireIfDue();
+      expect(await open().read(), login);
+      now = now.add(const Duration(days: 25));
+      await second.expireIfDue();
+      expect(file.existsSync(), isFalse);
+      await second.save(login, rotation: true);
+      expect(file.existsSync(), isFalse);
+    },
+  );
+  test(
+    'legacy saved login uses file time, corrupt data is never deleted on read failure',
+    () async {
+      await file.parent.create();
+      await file.writeAsString(
+        jsonEncode({'refresh': login.refresh, 'device': login.device}),
+      );
+      await file.setLastModified(now);
+      now = now.add(const Duration(days: 29));
+      final store = open();
+      expect(await store.read(), login);
+      await store.save(login, rotation: true);
+      now = now.add(const Duration(days: 1));
+      expect(await open().read(), isNull);
+      await file.writeAsString('broken');
+      await expectLater(open().read(), throwsFormatException);
+      expect(file.readAsStringSync(), 'broken');
+    },
+  );
+  test(
+    'portable storage is preferred and read-only installs use a separate writable location',
+    () async {
+      final local = Directory('${folder.path}/local');
+      await selectStorage(folder, local);
+      expect(appFolder, folder);
+      expect(storageNotice, isNull);
+      await selectStorage(
+        folder,
+        local,
+        writable: (dir) async => dir != folder,
+      );
+      expect(appFolder!.path, startsWith(local.path));
+      expect(portableSource, folder);
+      expect(storageNotice, contains('Read-only'));
+      await selectStorage(folder, null, writable: (_) async => false);
+      expect(storageNotice, contains('read-only'));
+    },
+  );
+  test('timestamps with an offset or no zone are kept and normalized', () {
+    expect(
+      Night.parse({'ts': '2026-12-14T21:00:00-08:00'})?.start,
+      DateTime.utc(2026, 12, 15, 5),
+    );
+    expect(
+      Night.parse({'ts': '2026-12-15T05:00:00'})?.start,
+      DateTime(2026, 12, 15, 5).toUtc(),
+    );
+    expect(Night.parse({'ts': 'bad'}), isNull);
+  });
+}
