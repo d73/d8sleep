@@ -1,3 +1,4 @@
+import 'package:d8sleep/app_settings.dart';
 import 'package:d8sleep/login_store.dart';
 import 'package:d8sleep/session_charts.dart';
 import 'package:d8sleep/history.dart';

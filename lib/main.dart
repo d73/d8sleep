@@ -1,8 +1,7 @@
 import 'package:url_launcher/url_launcher.dart';
-import 'session_charts.dart';
 import 'login_store.dart';
-import 'dart:convert';
 import 'dart:io';
+import 'app_settings.dart';
 import 'history.dart';
 import 'sessions.dart';
 import 'dart:async';
@@ -21,42 +20,34 @@ Future<void> main() async {
   runApp(const SleepApp());
 }
 
-const accents = {
-  'Blue': Color(0xff3974b8),
-  'Teal': Color(0xff217571),
-  'Amber': Color(0xff925100),
-  'Rose': Color(0xffad3859),
-  'Plum': Color(0xff695c91),
-};
-
 class SleepApp extends StatefulWidget {
-  const SleepApp({super.key, this.clientFactory, this.loginStore});
+  const SleepApp({
+    super.key,
+    this.clientFactory,
+    this.loginStore,
+    this.settings,
+  });
   final LoginStore? loginStore;
+  final AppSettings? settings;
   final http.Client Function()? clientFactory;
   @override
   State<SleepApp> createState() => _SleepAppState();
 }
 
-const displayModes = {
-  'System': ThemeMode.system,
-  'Day': ThemeMode.light,
-  'Night': ThemeMode.dark,
-};
-
-String savedDisplayMode(Map prefs) {
-  final mode = prefs['displayMode'];
-  if (mode is String && displayModes.containsKey(mode)) return mode;
-  return switch (prefs['day']) {
-    true => 'Day',
-    false => 'Night',
-    _ => 'System',
-  };
-}
-
 class _SleepAppState extends State<SleepApp> {
-  ThemeMode mode = ThemeMode.system;
-  Color accent = accents['Blue']!;
+  late final settings = widget.settings ?? AppSettings(settingsFile());
+
+  static File? settingsFile() =>
+      appFolder == null ? null : File('${appFolder!.path}/config.jsonc');
+
+  @override
+  void dispose() {
+    settings.dispose();
+    super.dispose();
+  }
+
   ThemeData appTheme(bool day) {
+    final accent = settings.accent;
     final scheme =
         ColorScheme.fromSeed(
           seedColor: accent,
@@ -84,17 +75,19 @@ class _SleepAppState extends State<SleepApp> {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'd8sleep',
-      debugShowCheckedModeBanner: false,
-      themeMode: mode,
-      theme: appTheme(true),
-      darkTheme: appTheme(false),
-      home: Dashboard(
-        loginStore: widget.loginStore,
-        clientFactory: widget.clientFactory,
-        onAccent: (c) => setState(() => accent = c),
-        onMode: (v) => setState(() => mode = v),
+    return ListenableBuilder(
+      listenable: settings,
+      builder: (context, _) => MaterialApp(
+        title: 'd8sleep',
+        debugShowCheckedModeBanner: false,
+        themeMode: settings.themeMode,
+        theme: appTheme(true),
+        darkTheme: appTheme(false),
+        home: Dashboard(
+          loginStore: widget.loginStore,
+          clientFactory: widget.clientFactory,
+          settings: settings,
+        ),
       ),
     );
   }
@@ -107,11 +100,9 @@ class Dashboard extends StatefulWidget {
     this.loginStore,
     super.key,
     this.clientFactory,
-    required this.onAccent,
-    required this.onMode,
+    required this.settings,
   });
-  final ValueChanged<Color> onAccent;
-  final ValueChanged<ThemeMode> onMode;
+  final AppSettings settings;
   @override
   State<Dashboard> createState() => _DashboardState();
 }
@@ -119,89 +110,27 @@ class Dashboard extends StatefulWidget {
 class _DashboardState extends State<Dashboard> {
   int selected = 0;
   int tab = 0;
-  int idle = 0;
-  String displayMode = 'System';
-  String unit = 'Off';
   Timer? idleTimer;
-  bool idleSignedOut = false;
+  late bool idleSignedOut = settings.idleLocked;
   late final store = widget.loginStore ?? LoginStore(appFolder);
-  bool stay = true;
-  bool confirmPower = true;
-  bool confirmTemperature = true;
-  final chartPrefs = ChartPrefs();
   bool restore = true;
   bool signingOut = false;
-  String? settingsProblem;
-  File? get settingsFile =>
-      appFolder == null ? null : File('${appFolder!.path}/config.jsonc');
+  AppSettings get settings => widget.settings;
+
   @override
   void initState() {
     super.initState();
-    final file = settingsFile;
-    if (file == null || !file.existsSync()) return;
-    try {
-      final prefs = decodeConfig(file.readAsStringSync());
-      if (prefs is! Map) return;
-      stay = prefs['stayLoggedIn'] != false;
-      idleSignedOut = prefs['idleLocked'] == true;
-      confirmPower = prefs['confirmPower'] != false;
-      confirmTemperature = prefs['confirmTemperature'] != false;
-      chartPrefs.load(prefs['charts']);
-
-      if (['Off', '°C', '°F'].contains(prefs['unit'])) unit = prefs['unit'];
-      final minutes = prefs['idle'];
-      if (minutes is int && minutes >= 5 && minutes <= 1440) idle = minutes;
-      displayMode = savedDisplayMode(prefs);
-      final accent = accents[prefs['color']];
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        if (accent != null) widget.onAccent(accent);
-        widget.onMode(displayModes[displayMode]!);
-      });
-    } on FileSystemException {
-      settingsProblem = 'Could not read config.jsonc.';
-    } on FormatException {
-      settingsProblem = 'Invalid config.jsonc. Using defaults.';
-    }
+    settings.addListener(refresh);
   }
 
-  void saveSettings({Color? accent}) {
-    final file = settingsFile;
-    if (file == null) return;
-    try {
-      file.parent.createSync(recursive: true);
-      file.writeAsStringSync(
-        const JsonEncoder.withIndent('  ').convert({
-          'stayLoggedIn': stay,
-          'confirmPower': confirmPower,
-          'confirmTemperature': confirmTemperature,
-          'charts': chartPrefs.toJson(),
-          'color': accents.keys.firstWhere(
-            (key) => accents[key] == (accent ?? colors.primary),
-            orElse: () => 'Blue',
-          ),
-          'displayMode': displayMode,
-          'unit': unit,
-          'idle': idle,
-        }),
-      );
-      if (settingsProblem != null && mounted) {
-        setState(() => settingsProblem = null);
-      }
-    } on FileSystemException {
-      if (mounted) {
-        setState(
-          () => settingsProblem =
-              'Could not save config.jsonc. Changes are temporary.',
-        );
-      }
-    }
+  void refresh() {
+    if (mounted) setState(() {});
   }
 
   void activity() {
     idleTimer?.cancel();
-    if (idle == 0 || session == null) return;
-    idleTimer = Timer(Duration(minutes: idle), () {
+    if (settings.idleMinutes == 0 || session == null) return;
+    idleTimer = Timer(Duration(minutes: settings.idleMinutes), () {
       if (!mounted || session == null) return;
       Navigator.of(context).popUntil((route) => route.isFirst);
       idleSignedOut = true;
@@ -210,9 +139,8 @@ class _DashboardState extends State<Dashboard> {
   }
 
   void changeIdle(int value) {
-    setState(() => idle = value);
+    settings.setIdleMinutes(value);
     activity();
-    saveSettings();
   }
 
   PodSession? session;
@@ -246,7 +174,7 @@ class _DashboardState extends State<Dashboard> {
   void connected(PodSession result) {
     if (idleSignedOut) {
       idleSignedOut = false;
-      saveSettings();
+      settings.save();
     }
     session = result..addListener(sync);
     selectedName = names.first;
@@ -272,9 +200,8 @@ class _DashboardState extends State<Dashboard> {
     try {
       await store.clear();
     } catch (_) {
-      stay = false;
+      settings.setStayLoggedIn(false);
       if (mounted) {
-        saveSettings();
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text(
@@ -301,6 +228,7 @@ class _DashboardState extends State<Dashboard> {
 
   @override
   void dispose() {
+    settings.removeListener(refresh);
     disconnect();
     super.dispose();
   }
@@ -309,7 +237,7 @@ class _DashboardState extends State<Dashboard> {
     final s = session!;
     final r = reading;
     final next = !side.enabled;
-    if (!confirmPower) {
+    if (!settings.confirmPower) {
       await s.change(r, power: next);
       return;
     }
@@ -387,7 +315,7 @@ class _DashboardState extends State<Dashboard> {
         if (s.busy) const LinearProgressIndicator(),
         if (s.error != null)
           Text(s.error!, style: TextStyle(color: colors.error)),
-        if (pending != null && confirmTemperature) ...[
+        if (pending != null && settings.confirmTemperature) ...[
           Text(
             '${s.pod.name} · ${names[selected]} · Set target to ${signed(pending!)}?',
           ),
@@ -427,11 +355,8 @@ class _DashboardState extends State<Dashboard> {
         store: store,
         restore: restore,
         idleSignedOut: idleSignedOut,
-        stay: stay,
-        onStay: (value) {
-          setState(() => stay = value);
-          saveSettings();
-        },
+        stay: settings.stayLoggedIn,
+        onStay: settings.setStayLoggedIn,
         clientFactory: widget.clientFactory,
         onConnected: connected,
       );
@@ -598,11 +523,13 @@ class _DashboardState extends State<Dashboard> {
                                                         session: s,
                                                         charts: tab == 2,
                                                         onActivity: activity,
-                                                        prefs: chartPrefs,
-                                                        savePrefs: () =>
-                                                            saveSettings(),
+                                                        prefs:
+                                                            settings.chartPrefs,
+                                                        savePrefs:
+                                                            settings.save,
                                                         fahrenheit:
-                                                            unit != "°C",
+                                                            settings.unit !=
+                                                            "°C",
                                                         reading: reading,
                                                       ),
                                                       _ => preferences(),
@@ -652,8 +579,8 @@ class _DashboardState extends State<Dashboard> {
         LevelControl(
           side: side,
           current: current,
-          unit: unit,
-          onFinish: confirmTemperature
+          unit: settings.unit,
+          onFinish: settings.confirmTemperature
               ? null
               : (n) {
                   if (!mounted ||
@@ -825,7 +752,9 @@ class _DashboardState extends State<Dashboard> {
   };
   bool customIdle = false;
   Widget idleChoice() => DropdownButton<int>(
-    value: customIdle || !idleOptions.containsKey(idle) ? -1 : idle,
+    value: customIdle || !idleOptions.containsKey(settings.idleMinutes)
+        ? -1
+        : settings.idleMinutes,
     items: [
       for (final option in idleOptions.entries)
         DropdownMenuItem(value: option.key, child: Text(option.value)),
@@ -862,10 +791,7 @@ class _DashboardState extends State<Dashboard> {
                 ? const Color(0xff75849a)
                 : const Color(0xff8d9eb6),
           ),
-          onChanged: (v) {
-            setState(() => setValue(v));
-            saveSettings();
-          },
+          onChanged: setValue,
         );
     Widget row(String label, Widget options) => Padding(
       padding: const EdgeInsets.symmetric(vertical: 6),
@@ -920,8 +846,8 @@ class _DashboardState extends State<Dashboard> {
       child: Column(
         children: [
           if (storageNotice != null) SelectableText(storageNotice!),
-          if (settingsProblem != null)
-            Text(settingsProblem!, style: TextStyle(color: colors.error)),
+          if (settings.problem != null)
+            Text(settings.problem!, style: TextStyle(color: colors.error)),
           row(
             'Color',
             Wrap(
@@ -934,10 +860,7 @@ class _DashboardState extends State<Dashboard> {
                       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                       padding: const EdgeInsets.all(3),
                     ),
-                    onPressed: () {
-                      widget.onAccent(entry.value);
-                      saveSettings(accent: entry.value);
-                    },
+                    onPressed: () => settings.setAccent(entry.value),
                     icon: Container(
                       width: 34,
                       height: 34,
@@ -962,33 +885,32 @@ class _DashboardState extends State<Dashboard> {
           ),
           row(
             'Temperature',
-            group(['Off', '°C', '°F'], unit, (v) {
-              setState(() => unit = v);
-              saveSettings();
-            }),
+            group(temperatureUnits, settings.unit, settings.setUnit),
           ),
           row(
             'Display mode',
-            group(displayModes.keys.toList(), displayMode, (v) {
-              displayMode = v;
-              widget.onMode(displayModes[v]!);
-              saveSettings();
-            }),
+            group(
+              displayModes.keys.toList(),
+              settings.displayMode,
+              settings.setDisplayMode,
+            ),
           ),
           toggle(
             'Confirm before turning Pod on or off',
-            confirmPower,
-            (v) => confirmPower = v,
+            settings.confirmPower,
+            settings.setConfirmPower,
           ),
           toggle(
             'Confirm temperature changes',
-            confirmTemperature,
-            (v) => confirmTemperature = v,
+            settings.confirmTemperature,
+            settings.setConfirmTemperature,
           ),
           row('Sign out when idle', idleChoice()),
-          if (customIdle || !idleOptions.containsKey(idle))
+          if (customIdle || !idleOptions.containsKey(settings.idleMinutes))
             TextFormField(
-              initialValue: idle == 0 ? '' : idle.toString(),
+              initialValue: settings.idleMinutes == 0
+                  ? ''
+                  : settings.idleMinutes.toString(),
               keyboardType: TextInputType.number,
               decoration: const InputDecoration(
                 labelText: 'Custom minutes (5–1440)',

@@ -141,12 +141,3 @@ class LoginStore {
     }
   }
 }
-
-// Strip comments only outside strings. Settings are written as plain JSON,
-// which is also valid JSONC.
-dynamic decodeConfig(String text) => jsonDecode(
-  text.replaceAllMapped(
-    RegExp(r'"(?:\\.|[^"\\])*"|//[^\r\n]*|/\*[\s\S]*?\*/'),
-    (m) => m[0]!.startsWith('"') ? m[0]! : ' ',
-  ),
-);
