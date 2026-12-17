@@ -136,8 +136,22 @@ class _SessionsTabState extends State<SessionsTab> {
   );
 
   String label(Night night) {
-    final start = night.start.toLocal();
-    return '${MaterialLocalizations.of(context).formatCompactDate(start)} · ${TimeOfDay.fromDateTime(start).format(context)}';
+    final start = night.sleepStart;
+    var end = night.sleepEnd;
+    if (start != null && end != null && end.isBefore(start)) end = null;
+
+    String twoDigits(int value) => value.toString().padLeft(2, '0');
+    String time(DateTime? timestamp) {
+      if (timestamp == null) return '—';
+      final local = timestamp.toLocal();
+      return '${twoDigits(local.hour)}:${twoDigits(local.minute)}';
+    }
+
+    final date = (start ?? night.start).toLocal();
+    final day =
+        '${twoDigits(date.month)}/${twoDigits(date.day)}/${twoDigits(date.year % 100)}';
+    if (start == null && end == null) return '$day · Sleep times unavailable';
+    return '$day ${time(start)} - ${time(end)}';
   }
 
   Widget content(Night night) {
