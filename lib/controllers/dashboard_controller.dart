@@ -51,7 +51,7 @@ class DashboardController extends ChangeNotifier {
   }
 
   void apply(int level) {
-    if (!writable || pending == null) return;
+    if (!writable || pending != level) return;
     preview(null);
     if (level != reading.target) session!.change(reading, level: level);
   }

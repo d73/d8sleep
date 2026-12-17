@@ -40,6 +40,9 @@ void main() {
       expect(dashboard.reading.target, -3.5);
       foreground = true;
       dashboard.preview(3);
+      dashboard.apply(1); // A late callback for a superseded preview.
+      expect(dashboard.pending, 3);
+      expect(fake.writes, 0);
       await tester.pump(tick);
       expect(dashboard.reading.target, -3.5);
       dashboard.preview(null);
