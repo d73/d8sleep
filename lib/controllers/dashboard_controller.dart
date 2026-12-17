@@ -29,7 +29,8 @@ class DashboardController extends ChangeNotifier {
   bool idleSignedOut = false;
   bool signingOut = false;
   String? _selectedName;
-  int? pending;
+  int? _pending;
+  int? get pending => _pending;
 
   List<String> get names => session!.pod.sides.map((s) => s.name).toList();
   int get selected {
@@ -41,12 +42,14 @@ class DashboardController extends ChangeNotifier {
   bool get writable => session?.canChange == true && reading.power != null;
 
   void selectSide(int index) {
+    if (index != selected) _pending = null;
     _selectedName = names[index];
     notifyListeners();
   }
 
   void preview(int? level) {
-    pending = level == reading.target ? null : level;
+    if (_session == null) return;
+    _pending = level == reading.target ? null : level;
     notifyListeners();
   }
 
@@ -81,6 +84,7 @@ class DashboardController extends ChangeNotifier {
   }
 
   void _sync() {
+    if (reading.name != _selectedName) _pending = null;
     _selectedName = reading.name;
     notifyListeners();
   }
@@ -111,7 +115,7 @@ class DashboardController extends ChangeNotifier {
     _idle?.cancel();
     _session?.dispose();
     _session = null;
-    pending = null;
+    _pending = null;
   }
 
   @override
