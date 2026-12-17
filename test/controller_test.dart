@@ -43,6 +43,12 @@ void main() {
       dashboard.apply(1); // A late callback for a superseded preview.
       expect(dashboard.pending, 3);
       expect(fake.writes, 0);
+      dashboard.selectSide(1);
+      dashboard.apply(3);
+      expect(dashboard.pending, isNull);
+      expect(fake.writes, 0);
+      dashboard.selectSide(0);
+      dashboard.preview(3);
       await tester.pump(tick);
       expect(dashboard.reading.target, -3.5);
       dashboard.preview(null);
@@ -61,6 +67,8 @@ void main() {
       await tester.pump(tick);
       expect(dashboard.reading.target, 2);
       await dashboard.signOut();
+      dashboard.preview(3);
+      expect(dashboard.pending, isNull);
       confirm.complete(true);
       await change;
       await tester.pump(tick);
