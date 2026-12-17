@@ -20,3 +20,6 @@
 
 ## 7. Hardening
 - Important · lib/controllers/dashboard_controller.dart:54. Reject stale device changes first (fixed). Retain fake-Pod coverage, then run Flutter analysis and device-free tests in CI. All 43 tests and analysis passed here. Offline pub setup reported missing Windows symlink support. Native builds, Android, iOS and hardware validation remain open. pubspec.lock tracks app dependencies.
+
+### Combined verification
+- Important · lib/controllers/dashboard_controller.dart:45,86. Codex2 also cleared previews on explicit or implicit side changes and made pending read-only. Verified the combined controller at d9647a8 with all 43 tests passing and clean Flutter analysis.
