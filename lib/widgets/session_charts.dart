@@ -86,7 +86,16 @@ class Timeline extends StatefulWidget {
 class _TimelineState extends State<Timeline> {
   final focus = FocusNode();
   int? cursor;
+  bool showGuide = false;
   double plotHeight = 180;
+
+  void inspectTime(int time) {
+    if (cursor == time && showGuide) return;
+    setState(() {
+      cursor = time;
+      showGuide = true;
+    });
+  }
 
   // The panel scrolls on small displays. Measure the actual wrapped chips,
   // selector and caption so the plot fills the rest of the viewport.
@@ -97,13 +106,8 @@ class _TimelineState extends State<Timeline> {
     final position = Scrollable.of(context).position;
     final top = viewport.getOffsetToReveal(box, 0).offset;
     final caption = box.size.height - plotHeight;
-    // Leave the panel's bottom padding and space for a second readout line.
-    final available =
-        position.viewportDimension -
-        top -
-        caption -
-        22 -
-        (cursor == null ? 18 : 0);
+    // Leave the panel's bottom padding.
+    final available = position.viewportDimension - top - caption - 22;
     final height = math.max(130.0, available.floorToDouble());
     if ((height - plotHeight).abs() >= 1) setState(() => plotHeight = height);
   }
@@ -125,15 +129,19 @@ class _TimelineState extends State<Timeline> {
     }.toList()..sort();
     final left = lines.length == 1 ? 44.0 : 8.0;
     final selected = cursor;
-    final scheme = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     DateTime date(int t) => DateTime.fromMillisecondsSinceEpoch(t);
     String clock(int t) => TimeOfDay.fromDateTime(date(t)).format(context);
-    String value(Series s) {
-      final p = s.nearest(selected!);
+    String value(Series s, int time) {
+      final p = s.nearest(time);
       return p == null
           ? '—'
           : '${p.value.toStringAsFixed(s.key == 'heartRate' || s.key == 'hrv' ? 0 : 1)} ${s.unit}';
     }
+
+    String readout(int time) =>
+        '${MaterialLocalizations.of(context).formatCompactDate(date(time))} · ${clock(time)}\n${lines.map((s) => "${metrics[s.key]!.$2} ${value(s, time)}").join(" · ")}';
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -151,7 +159,7 @@ class _TimelineState extends State<Timeline> {
               _ => null,
             };
             if (next == null) return KeyEventResult.ignored;
-            setState(() => cursor = times[next.clamp(0, times.length - 1)]);
+            inspectTime(times[next.clamp(0, times.length - 1)]);
             return KeyEventResult.handled;
           },
           child: LayoutBuilder(
@@ -165,12 +173,16 @@ class _TimelineState extends State<Timeline> {
                 final hit = times.reduce(
                   (a, b) => (a - t).abs() < (b - t).abs() ? a : b,
                 );
-                if (hit != cursor) setState(() => cursor = hit);
+                inspectTime(hit);
               }
 
               return MouseRegion(
                 cursor: SystemMouseCursors.precise,
+                onEnter: (e) => inspect(e.localPosition),
                 onHover: (e) => inspect(e.localPosition),
+                onExit: (_) {
+                  if (showGuide) setState(() => showGuide = false);
+                },
                 child: GestureDetector(
                   behavior: HitTestBehavior.opaque,
                   onTapDown: (e) {
@@ -191,7 +203,7 @@ class _TimelineState extends State<Timeline> {
                         left,
                         times.first,
                         times.last,
-                        selected,
+                        showGuide ? selected : null,
                       ),
                     ),
                   ),
@@ -208,23 +220,114 @@ class _TimelineState extends State<Timeline> {
           ],
         ),
         const SizedBox(height: 8),
-        Text(
-          selected == null
-              ? 'Hover, tap or use arrow keys to inspect readings.'
-              : '${MaterialLocalizations.of(context).formatCompactDate(date(selected))} · ${clock(selected)}\n${lines.map((s) => "${metrics[s.key]!.$2} ${value(s)}").join(" · ")}',
-          style: Theme.of(context).textTheme.bodySmall,
+        _Readout(
+          style: theme.textTheme.bodyLarge!,
+          color: selected == null ? scheme.onSurfaceVariant : scheme.onSurface,
+          selected: selected,
+          times: times,
+          series: lines,
+          format: readout,
         ),
-        if (lines.length > 1)
-          const Text(
-            'Each indicator uses its own scale.',
-            style: TextStyle(fontSize: 12),
-          ),
         if (lines.any((s) => s.hasGap))
-          const Text(
+          Text(
             'Long gaps in readings are left blank.',
-            style: TextStyle(fontSize: 12),
+            textAlign: TextAlign.center,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: scheme.onSurfaceVariant,
+            ),
           ),
       ],
+    );
+  }
+}
+
+class _Readout extends StatefulWidget {
+  const _Readout({
+    required this.style,
+    required this.color,
+    required this.selected,
+    required this.times,
+    required this.series,
+    required this.format,
+  });
+
+  final TextStyle style;
+  final Color color;
+  final int? selected;
+  final List<int> times;
+  final List<Series> series;
+  final String Function(int) format;
+
+  @override
+  State<_Readout> createState() => _ReadoutState();
+}
+
+class _ReadoutState extends State<_Readout> {
+  static const prompt = 'Hover, tap or use arrow keys to inspect readings.';
+  Object? _layout;
+  double _height = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    final defaults = DefaultTextStyle.of(context);
+    final style = defaults.style.merge(widget.style);
+    final scaler = MediaQuery.textScalerOf(context);
+    final direction = Directionality.of(context);
+    final locale = Localizations.localeOf(context);
+    final localizations = MaterialLocalizations.of(context);
+    final use24HourClock = MediaQuery.alwaysUse24HourFormatOf(context);
+    final heightBehavior =
+        defaults.textHeightBehavior ??
+        DefaultTextHeightBehavior.maybeOf(context);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final layout = (
+          widget.series,
+          constraints.maxWidth,
+          style,
+          scaler,
+          direction,
+          locale,
+          localizations,
+          use24HourClock,
+          heightBehavior,
+        );
+        if (_layout != layout) {
+          final painter = TextPainter(
+            textDirection: direction,
+            textScaler: scaler,
+            textHeightBehavior: heightBehavior,
+            locale: locale,
+          );
+          double measure(String text) {
+            painter.text = TextSpan(text: text, style: style);
+            painter.layout(maxWidth: constraints.maxWidth);
+            return painter.height;
+          }
+
+          // Reserve the tallest possible caption once per layout, including
+          // wrapped values at narrow widths or larger accessibility scales.
+          _height = math.max(measure('M\nM'), measure(prompt));
+          for (final time in widget.times) {
+            _height = math.max(_height, measure(widget.format(time)));
+          }
+          painter.dispose();
+          _layout = layout;
+        }
+        return SizedBox(
+          height: _height,
+          child: Align(
+            alignment: Alignment.topCenter,
+            child: Text(
+              widget.selected == null
+                  ? prompt
+                  : widget.format(widget.selected!),
+              textAlign: TextAlign.center,
+              style: widget.style.copyWith(color: widget.color),
+            ),
+          ),
+        );
+      },
     );
   }
 }
@@ -260,11 +363,10 @@ class _Plot extends CustomPainter {
     }
     if (cursor != null) {
       final cx = x(cursor!);
-      canvas.drawLine(
-        Offset(cx, 12),
-        Offset(cx, 12 + height),
-        grid..color = scheme.onSurfaceVariant,
-      );
+      final guide = Paint()..color = scheme.onSurface;
+      for (var y = 12.0; y <= 12 + height; y += 6) {
+        canvas.drawCircle(Offset(cx, y), 1, guide);
+      }
     }
     for (final s in lines) {
       final pad = lines.length > 1

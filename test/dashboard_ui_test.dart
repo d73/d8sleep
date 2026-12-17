@@ -1,8 +1,11 @@
+import 'dart:ui' show PointerDeviceKind;
+
 import 'package:d8sleep/app.dart';
 import 'package:d8sleep/models/chart_preferences.dart';
 import 'package:d8sleep/services/app_settings.dart';
 import 'package:d8sleep/version.dart';
 import 'package:d8sleep/widgets/session_charts.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -58,7 +61,7 @@ void main() {
         );
       }
       await tap('Charts');
-      expect(find.textContaining('own scale'), findsOneWidget);
+      expect(find.textContaining('own scale'), findsNothing);
       expect(find.byType(FilterChip), findsNWidgets(5));
       final bed = find.widgetWithText(FilterChip, 'Bed Temp');
       await tester.tap(bed);
@@ -66,7 +69,7 @@ void main() {
       expect(tester.widget<FilterChip>(bed).selected, isFalse);
       await tester.tap(bed);
       await tester.pumpAndSettle();
-      expect(find.textContaining('own scale'), findsOneWidget);
+      expect(find.textContaining('own scale'), findsNothing);
       await tester.tap(find.byType(Timeline));
       await tester.pumpAndSettle();
       expect(find.textContaining('HR '), findsOneWidget);
@@ -103,6 +106,145 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     },
   );
+  for (final scale in [1.0, 1.25]) {
+    testWidgets('five-metric timeline inspection at 320px, scale $scale', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(320, 640);
+      addTearDown(tester.view.reset);
+      final prefs = ChartPrefs();
+      final start = DateTime(2026, 12, 15).millisecondsSinceEpoch;
+      final series = [
+        for (final key in metrics.keys)
+          Series(key, [
+            for (final minute in [0, 10, 20, 100])
+              (time: start + minute * 60000, value: 100.0 + minute),
+          ], false),
+      ];
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData.dark(),
+          home: Builder(
+            builder: (context) => MediaQuery(
+              data: MediaQuery.of(
+                context,
+              ).copyWith(textScaler: TextScaler.linear(scale)),
+              child: Scaffold(
+                body: SizedBox.expand(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.all(16),
+                    child: Timeline(series: series, prefs: prefs),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final plot = find.descendant(
+        of: find.byType(Timeline),
+        matching: find.byType(CustomPaint),
+      );
+      final bounds = tester.getRect(plot);
+      expect(bounds.height, greaterThan(130));
+      final scheme = Theme.of(tester.element(plot)).colorScheme;
+      final point = bounds.centerLeft + const Offset(8, 0);
+      final prompt = tester.widget<Text>(find.textContaining('Hover, tap'));
+      final gap = tester.widget<Text>(
+        find.text('Long gaps in readings are left blank.'),
+      );
+      expect(prompt.textAlign, TextAlign.center);
+      expect(prompt.style!.fontSize, 16);
+      expect(prompt.style!.color, scheme.onSurfaceVariant);
+      expect(gap.textAlign, TextAlign.center);
+      expect(gap.style!.color, scheme.onSurfaceVariant);
+      expect(tester.getCenter(find.text(prompt.data!)).dx, bounds.center.dx);
+
+      final sampleDots = series.length * series.first.points.length;
+      final guideDots = ((bounds.height - 24) / 6).floor() + 1;
+      void expectHidden() {
+        expect(plot, paintsExactlyCountTimes(#drawCircle, sampleDots));
+        expect(tester.getRect(plot), bounds);
+      }
+
+      void expectActive() {
+        expect(
+          plot,
+          paintsExactlyCountTimes(
+            #drawCircle,
+            sampleDots + guideDots + series.length,
+          ),
+        );
+        expect(tester.getRect(plot), bounds);
+      }
+
+      expectHidden();
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      final outside = Offset(point.dx, bounds.top - 1);
+      await mouse.addPointer(location: outside);
+      await mouse.moveTo(point);
+      await tester.pumpAndSettle();
+      expectActive();
+      expect(
+        plot,
+        paints
+          ..circle(x: 8, y: 12, radius: 1, color: scheme.onSurface)
+          ..circle(x: 8, y: 18, radius: 1, color: scheme.onSurface)
+          ..something((method, args) => method == #drawCircle && args[1] == 4),
+      );
+      final firstReadout = tester.widget<Text>(
+        find.textContaining('HR 100 bpm'),
+      );
+      expect(firstReadout.textAlign, TextAlign.center);
+      expect(firstReadout.style!.fontSize, 16);
+      expect(firstReadout.style!.color, scheme.onSurface);
+      expect(firstReadout.data, contains('Room 100.0 °C'));
+      expect(
+        tester.getCenter(find.text(firstReadout.data!)).dx,
+        bounds.center.dx,
+      );
+
+      Future<void> exitChart() async {
+        await mouse.moveTo(point);
+        await mouse.moveTo(outside);
+        await tester.pumpAndSettle();
+        expectHidden();
+        expect(find.text(firstReadout.data!), findsOneWidget);
+      }
+
+      await exitChart();
+      await mouse.moveTo(point);
+      await tester.pumpAndSettle();
+      expectActive();
+      await exitChart();
+      await tester.tapAt(point);
+      await tester.pumpAndSettle();
+      expectActive();
+
+      Future<void> press(LogicalKeyboardKey key, String reading) async {
+        await tester.sendKeyEvent(key);
+        await tester.pumpAndSettle();
+        expectActive();
+        expect(find.textContaining('HR $reading bpm'), findsOneWidget);
+      }
+
+      await exitChart();
+      await press(LogicalKeyboardKey.home, '100');
+      await press(LogicalKeyboardKey.arrowRight, '110');
+      await press(LogicalKeyboardKey.end, '200');
+      await press(LogicalKeyboardKey.arrowLeft, '120');
+
+      await exitChart();
+      await tester.dragFrom(point, Offset(bounds.width - 16, 0));
+      await tester.pumpAndSettle();
+      expectActive();
+      expect(find.textContaining('HR 200 bpm'), findsOneWidget);
+      await mouse.removePointer();
+    });
+  }
   testWidgets('chart editor keeps the timeline and tabs stationary', (
     tester,
   ) async {
