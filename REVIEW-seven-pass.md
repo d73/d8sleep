@@ -17,3 +17,6 @@
 
 ## 6. Bugs and coverage
 - Pre-existing · test/controller_test.dart:43. Added assertions for retained preview and zero writes. The widget normally prevents side selection during preview. No device or account used.
+
+## 7. Hardening
+- Important · lib/controllers/dashboard_controller.dart:54. Reject stale device changes first (fixed). Retain fake-Pod coverage, then run Flutter analysis and device-free tests in CI. All 43 tests and analysis passed here. Offline pub setup reported missing Windows symlink support. Native builds, Android, iOS and hardware validation remain open. pubspec.lock tracks app dependencies.
