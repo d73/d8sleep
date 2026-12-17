@@ -1,4 +1,5 @@
 import 'dart:convert';
+
 import 'package:crypto/crypto.dart';
 
 typedef RecordMap = Map<String, dynamic>;
@@ -9,8 +10,30 @@ class Night {
   final RecordMap interval;
   final DateTime start;
   final num? score;
+  DateTime? get sleepStart => _sleepTimestamp('sleepStart');
+  DateTime? get sleepEnd => _sleepTimestamp('sleepEnd');
   String get identity =>
       interval['id']?.toString() ?? 'start:${interval['ts']}';
+
+  static final _sleepTimestampPattern = RegExp(
+    r'^(\d{4}-\d{2}-\d{2})[T ](?:[01]\d|2[0-3]):[0-5]\d'
+    r'(?::[0-5]\d(?:[.,]\d+)?)?([Zz]|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?$',
+  );
+
+  DateTime? _sleepTimestamp(String key) {
+    final value = interval[key];
+    if (value is! String) return null;
+    final match = _sleepTimestampPattern.firstMatch(value);
+    if (match == null) return null;
+    final date = match[1]!;
+    // DateTime.parse rolls out-of-range calendar dates into the next month.
+    if (!DateTime.parse(
+      '${date}T00:00:00Z',
+    ).toIso8601String().startsWith(date)) {
+      return null;
+    }
+    return DateTime.tryParse(match[2] == null ? '${value}Z' : value);
+  }
 
   static Night? parse(dynamic raw, [dynamic fallback]) {
     if (raw is! RecordMap || raw['ts'] is! String) return null;
