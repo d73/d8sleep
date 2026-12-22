@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform;
 import 'package:material_ui/material_ui.dart';
 
 import '../controllers/dashboard_controller.dart';
@@ -39,7 +41,8 @@ class _DashboardState extends State<Dashboard> {
   late final controller = DashboardController(
     settings,
     widget.loginStore,
-    isForeground: () =>
+    pollingAllowed: () =>
+        defaultTargetPlatform == TargetPlatform.windows ||
         WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed,
     dismissDialogs: () =>
         Navigator.of(context).popUntil((route) => route.isFirst),

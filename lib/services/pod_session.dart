@@ -10,7 +10,7 @@ import 'eight_api.dart';
 import 'history_store.dart';
 
 /// Owns one signed-in session. A failed read leaves the last snapshot visible
-/// but disables writes until the user explicitly refreshes it.
+/// but disables writes until a successful refresh.
 class PodSession extends ChangeNotifier {
   PodSession(
     this._api,
@@ -28,6 +28,7 @@ class PodSession extends ChangeNotifier {
   String? error;
   Timer? _refreshTimer;
   bool _confirming = false;
+  bool _retryRead = false;
   bool get canChange =>
       !_disposed &&
       !_confirming &&
@@ -39,7 +40,7 @@ class PodSession extends ChangeNotifier {
     if (_disposed) return;
     _refreshTimer?.cancel();
     _refreshTimer = Timer.periodic(const Duration(minutes: 1), (_) {
-      if (!_confirming && !busy && error == null && canPoll()) {
+      if (!_confirming && !busy && (error == null || _retryRead) && canPoll()) {
         unawaited(refresh());
       }
     });
@@ -96,7 +97,7 @@ class PodSession extends ChangeNotifier {
     );
   }
 
-  Future<void> refresh() => _perform(() => _api.read(number - 1));
+  Future<void> refresh() => _perform(() => _api.read(number - 1), isRead: true);
 
   Future<void> change(Reading reading, {int? level, bool? power}) async {
     if (!canChange || !pod.sides.contains(reading)) return;
@@ -105,14 +106,19 @@ class PodSession extends ChangeNotifier {
     );
   }
 
-  Future<void> _perform(Future<Pod> Function() action) async {
+  Future<void> _perform(
+    Future<Pod> Function() action, {
+    bool isRead = false,
+  }) async {
     if (busy || _disposed) return;
+    _retryRead = false;
     busy = true;
     notifyListeners();
     try {
       _pod = await action();
       error = null;
     } on PodError catch (e) {
+      _retryRead = isRead && e.transient;
       error = e.message;
     } catch (failure, stack) {
       reportUnexpected('Pod operation', failure, stack);

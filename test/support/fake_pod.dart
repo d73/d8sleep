@@ -27,6 +27,7 @@ class FakePod {
   int renewals = 0;
   String left = 'user-a';
   int target = -35;
+  int current = -12;
   int writes = 0;
   bool off = false;
   bool ignore = false;
@@ -169,7 +170,7 @@ class FakePod {
     return json({
       'currentState': {'type': off ? 'off' : 'smart'},
       'currentLevel': path.contains('user-b') ? 10 : target,
-      'currentDeviceLevel': -12,
+      'currentDeviceLevel': current,
     });
   });
 

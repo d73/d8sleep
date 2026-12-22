@@ -21,7 +21,7 @@ void main() {
       final dashboard = DashboardController(
         settings,
         store,
-        isForeground: () => foreground,
+        pollingAllowed: () => foreground,
         dismissDialogs: () => fail('Unexpected idle timeout'),
         onClearFailure: () => fail('Unexpected storage failure'),
       );
@@ -39,6 +39,11 @@ void main() {
       await tester.pump(tick);
       expect(dashboard.reading.target, -3.5);
       foreground = true;
+      fake.offlinePath = '/v1/devices/pod';
+      await tester.pump(tick);
+      expect(dashboard.session!.error, isNotNull);
+      expect(dashboard.writable, isFalse);
+      fake.offlinePath = null;
       dashboard.preview(3);
       dashboard.apply(1); // A late callback for a superseded preview.
       expect(dashboard.pending, 3);

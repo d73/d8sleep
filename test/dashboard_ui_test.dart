@@ -2,9 +2,11 @@ import 'dart:ui' show PointerDeviceKind;
 
 import 'package:d8sleep/app.dart';
 import 'package:d8sleep/models/chart_preferences.dart';
+import 'package:d8sleep/screens/controls_tab.dart';
 import 'package:d8sleep/services/app_settings.dart';
 import 'package:d8sleep/version.dart';
 import 'package:d8sleep/widgets/session_charts.dart';
+import 'package:flutter/foundation.dart' show debugDefaultTargetPlatformOverride;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -12,6 +14,42 @@ import 'package:material_ui/material_ui.dart';
 import 'support/fake_pod.dart';
 
 void main() {
+  testWidgets('Windows keeps temperature fresh when inactive or hidden', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    try {
+      final fake = FakePod();
+      final store = MemoryLogin()
+        ..saved = (refresh: 'fixture-refresh', device: 'pod');
+      await tester.pumpWidget(
+        SleepApp(clientFactory: () => fake.client, loginStore: store),
+      );
+      await tester.pumpAndSettle();
+      num? current() =>
+          tester.widget<ControlsTab>(find.byType(ControlsTab)).current;
+      expect(current(), -1.2);
+      final lifecycle = tester.binding.handleAppLifecycleStateChanged;
+      lifecycle(AppLifecycleState.inactive);
+      fake.current = 24;
+      await tester.pump(const Duration(minutes: 1));
+      await tester.pumpAndSettle();
+      expect(current(), 2.4);
+      lifecycle(AppLifecycleState.hidden);
+      fake.current = 31;
+      await tester.pump(const Duration(minutes: 1));
+      lifecycle(AppLifecycleState.inactive);
+      lifecycle(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(current(), 3.1);
+      expect(fake.writes, 0);
+    } finally {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      debugDefaultTargetPlatformOverride = null;
+      await tester.pumpWidget(const SizedBox());
+    }
+  });
+
   testWidgets(
     'named Pod, chart visibility and independent confirmation settings',
     (tester) async {

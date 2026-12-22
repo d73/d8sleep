@@ -14,7 +14,8 @@ const _publicSecret =
     'f0954a3ed5763ba3d06834c73731a32f15f168f47d4f164751275def86db0c76';
 
 class PodError implements Exception {
-  const PodError(this.message);
+  const PodError(this.message, {this.transient = false});
+  final bool transient;
   final String message;
   @override
   String toString() => message;
@@ -144,7 +145,10 @@ class EightApi {
         throw const PodError('Access denied or expired. Sign in again.');
       }
       if (response.statusCode < 200 || response.statusCode >= 300) {
-        throw PodError('Eight Sleep returned HTTP ${response.statusCode}.');
+        throw PodError(
+          'Eight Sleep returned HTTP ${response.statusCode}.',
+          transient: response.statusCode >= 500 || response.statusCode == 408,
+        );
       }
       if (method == 'PUT') return {};
       try {
@@ -160,6 +164,7 @@ class EightApi {
   Future<http.Response> _send(http.Request request) async {
     const offline = PodError(
       'Could not reach Eight Sleep. Check your connection.',
+      transient: true,
     );
     try {
       return await _http
@@ -167,7 +172,7 @@ class EightApi {
           .then(http.Response.fromStream)
           .timeout(const Duration(seconds: 20));
     } on TimeoutException {
-      throw const PodError('Eight Sleep timed out. Try again.');
+      throw const PodError('Eight Sleep timed out. Try again.', transient: true);
     } on http.ClientException {
       throw offline;
     } on IOException {

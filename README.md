@@ -56,7 +56,7 @@ Set the version in `pubspec.yaml`. Flutter supplies `FLUTTER_BUILD_NAME` to the 
 
 The Windows content area defaults to 672 × 620 logical pixels. The app accounts for the title bar, display scaling and available desktop space. All five panels share the same height and scroll internally if needed.
 
-Pod status normally refreshes every minute while the app is active. Saved login expiry is checked only at sign-in. On HTTP 401 or 403, a read can renew once and retry once. Concurrent reads share renewal. Pod writes and sign-in submissions are never replayed. A write rechecks the side assignment and reads back the result.
+Pod status refreshes every minute while signed in on Windows, including when minimized or unfocused. Mobile polling requires the app to be active. Polling pauses during temperature previews and power confirmations. Temporary connection failures retry on the next poll. Saved login expiry is checked only at sign-in. On HTTP 401 or 403, a read can renew once and retry once. Concurrent reads share renewal. Pod writes and sign-in submissions are never replayed. A write rechecks the side assignment and reads back the result.
 
 Install Flutter stable and the toolchain for your target. Windows builds require Visual Studio with Desktop development with C++. Android builds require the Android SDK. iPhone and iPad builds require macOS and Xcode.
 

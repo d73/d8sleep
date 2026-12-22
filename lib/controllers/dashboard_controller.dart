@@ -13,13 +13,13 @@ class DashboardController extends ChangeNotifier {
   DashboardController(
     this.settings,
     this.store, {
-    required this.isForeground,
+    required this.pollingAllowed,
     required this.dismissDialogs,
     required this.onClearFailure,
   });
   final AppSettings settings;
   final LoginStore store;
-  final bool Function() isForeground;
+  final bool Function() pollingAllowed;
   final VoidCallback dismissDialogs, onClearFailure;
   Timer? _idle;
   bool _disposed = false;
@@ -79,7 +79,7 @@ class DashboardController extends ChangeNotifier {
     _session = result..addListener(_sync);
     _selectedName = names.first;
     activity();
-    result.startPolling(canPoll: () => pending == null && isForeground());
+    result.startPolling(canPoll: () => pending == null && pollingAllowed());
     notifyListeners();
   }
 
