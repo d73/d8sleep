@@ -41,8 +41,10 @@ class LevelControl extends StatelessWidget {
     required this.current,
     required this.unit,
     required this.onChange,
+    required this.extraGap,
     this.onFinish,
   });
+  final double extraGap;
   final SideSettings side;
   final num? current;
   final String unit;
@@ -60,7 +62,7 @@ class LevelControl extends StatelessWidget {
     final muted = Theme.of(context).colorScheme.onSurfaceVariant;
     return Column(
       children: [
-        const SizedBox(height: 24),
+        SizedBox(height: 24 + extraGap),
         Container(
           width: 160,
           height: 160,
@@ -96,7 +98,7 @@ class LevelControl extends StatelessWidget {
             ),
           ),
         ),
-        const SizedBox(height: 22),
+        SizedBox(height: 22 + extraGap),
         Opacity(
           opacity: side.enabled ? 1 : .35,
           child: Stack(

@@ -14,8 +14,10 @@ class ControlsTab extends StatelessWidget {
     required this.unit,
     required this.onFinish,
     required this.onChange,
+    required this.extraGap,
   });
   final bool hasTarget;
+  final double extraGap;
   final SideSettings side;
   final num? current;
   final String unit;
@@ -33,13 +35,14 @@ class ControlsTab extends StatelessWidget {
           )
         else
           LevelControl(
+            extraGap: extraGap,
             side: side,
             current: current,
             unit: unit,
             onFinish: onFinish,
             onChange: onChange,
           ),
-        const SizedBox(height: 25),
+        SizedBox(height: 25 + extraGap),
         const Divider(height: 1),
         const SizedBox(height: 16),
         ControlsFooter(enabled: side.enabled, current: current),

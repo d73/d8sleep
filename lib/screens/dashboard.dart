@@ -224,7 +224,11 @@ class _DashboardState extends State<Dashboard> {
                                               20,
                                               12,
                                             ),
-                                            child: panel(s, historyTab),
+                                            child: panel(
+                                              s,
+                                              historyTab,
+                                              bounds.maxHeight,
+                                            ),
                                           ),
                                         ),
                                       ),
@@ -245,7 +249,7 @@ class _DashboardState extends State<Dashboard> {
     );
   }
 
-  Widget panel(PodSession s, bool historyTab) {
+  Widget panel(PodSession s, bool historyTab, double panelHeight) {
     final reading = controller.reading;
     final names = controller.names;
     final pending = controller.pending;
@@ -294,6 +298,9 @@ class _DashboardState extends State<Dashboard> {
             if (historyTab) const SizedBox(height: 4),
             switch (tab) {
               0 => ControlsTab(
+                extraGap: ((panelHeight - (names.length > 1 ? 550 : 500)) / 4)
+                    .clamp(0.0, 90.0)
+                    .toDouble(),
                 hasTarget: reading.target != null,
                 side: side,
                 current: reading.current,

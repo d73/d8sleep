@@ -38,6 +38,16 @@ void main() {
       tester.getTopLeft(find.text('Controls')).dy,
       greaterThan(tester.getBottomLeft(slider).dy),
     );
+    final tallY = tester.getCenter(slider).dy;
+    tester.view.physicalSize = const Size(360, 620);
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(slider).dy, lessThan(tallY - 40));
+    expect(
+      tester.getBottomLeft(slider).dy,
+      lessThan(tester.getTopLeft(find.text('Controls')).dy),
+    );
+    tester.view.physicalSize = const Size(360, 800);
+    await tester.pumpAndSettle();
     final drag = await tester.startGesture(tester.getCenter(slider));
     await drag.moveBy(const Offset(70, 0));
     await tester.pump();
@@ -209,8 +219,9 @@ void main() {
           theme: ThemeData.dark(),
           home: Builder(
             builder: (context) => MediaQuery(
-              data: MediaQuery.of(context)
-                  .copyWith(textScaler: TextScaler.linear(scale)),
+              data: MediaQuery.of(
+                context,
+              ).copyWith(textScaler: TextScaler.linear(scale)),
               child: Scaffold(
                 body: SizedBox.expand(
                   child: SingleChildScrollView(
