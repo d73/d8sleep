@@ -1,6 +1,6 @@
 # Stage only the built app and its runtime, never an installed user's files.
 param(
-    [Parameter(Mandatory)][ValidatePattern('^[0-9]{3,}-[a-zA-Z0-9-]+$')][string]$Release,
+    [Parameter(Mandatory)][ValidatePattern('^[a-zA-Z0-9-]+$')][string]$Release,
     [string]$BuildDirectory = 'build/windows/x64/runner/Release',
     [string]$Redist,
     [switch]$IncludeZip
@@ -8,6 +8,14 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $source = Join-Path $root $BuildDirectory
+$version = (Get-Item -LiteralPath (Join-Path $source 'd8sleep.exe')).VersionInfo.ProductVersion
+if ($version -notmatch '\+(\d+)$') { throw "Missing Flutter build number in $version" }
+$number = '{0:D3}' -f [int]$Matches[1]
+if ($Release -match '^(\d+)-(.+)$') {
+    if ($Matches[1] -ne $number) { throw "Release $Release conflicts with built version $version" }
+    $Release = $Matches[2]
+}
+$Release = "$number-$Release"
 $destination = Join-Path $root "releases/$Release"
 if (Test-Path -LiteralPath $destination) { throw 'Use a new release number. Existing releases are preserved.' }
 if (!$Redist) {
