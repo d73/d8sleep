@@ -1,3 +1,5 @@
+import 'dart:io' show Platform;
+
 import 'package:material_ui/material_ui.dart';
 
 import '../models/chart_preferences.dart';
@@ -176,6 +178,7 @@ class _SessionsTabState extends State<SessionsTab> {
   }
 
   void openPalette() {
+    final compact = widget.charts && !Platform.isAndroid;
     showDialog<void>(
       context: context,
       barrierColor: Colors.black26,
@@ -184,7 +187,9 @@ class _SessionsTabState extends State<SessionsTab> {
         onPointerSignal: (_) => widget.onActivity(),
         child: Dialog(
           alignment: Alignment.topCenter,
-          insetPadding: const EdgeInsets.all(12),
+          insetPadding: compact
+              ? const EdgeInsets.fromLTRB(12, 4, 12, 12)
+              : const EdgeInsets.all(12),
           constraints: const BoxConstraints(maxWidth: 360),
           child: StatefulBuilder(
             builder: (context, rebuild) {
@@ -196,7 +201,9 @@ class _SessionsTabState extends State<SessionsTab> {
 
               return SingleChildScrollView(
                 primary: false,
-                padding: const EdgeInsets.fromLTRB(14, 6, 14, 12),
+                padding: compact
+                    ? const EdgeInsets.fromLTRB(14, 2, 14, 4)
+                    : const EdgeInsets.fromLTRB(14, 6, 14, 12),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [

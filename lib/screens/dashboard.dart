@@ -195,15 +195,6 @@ class _DashboardState extends State<Dashboard> {
                       constraints: const BoxConstraints(maxWidth: 640),
                       child: Column(
                         children: [
-                          if (!settings.isAndroid) ...[
-                            DashboardTabs(
-                              labels: labels,
-                              titles: settings.tabTitles,
-                              selected: tab,
-                              onSelect: selectTab,
-                            ),
-                            const SizedBox(height: 10),
-                          ],
                           Expanded(
                             child: ConstrainedBox(
                               constraints: BoxConstraints(
@@ -240,6 +231,15 @@ class _DashboardState extends State<Dashboard> {
                               ),
                             ),
                           ),
+                          if (!settings.isAndroid) ...[
+                            const SizedBox(height: 10),
+                            DashboardTabs(
+                              labels: labels,
+                              titles: settings.tabTitles,
+                              selected: tab,
+                              onSelect: selectTab,
+                            ),
+                          ],
                         ],
                       ),
                     ),

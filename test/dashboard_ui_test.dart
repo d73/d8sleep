@@ -136,6 +136,12 @@ void main() {
         'Summary',
       ]) {
         await tap(title);
+        expect(
+          tester.getTopLeft(find.byTooltip(title)).dy,
+          greaterThan(
+            tester.getBottomLeft(find.byType(SingleChildScrollView).first).dy,
+          ),
+        );
         final button = tester.widget<TextButton>(
           find.ancestor(
             of: find.byTooltip(title),
