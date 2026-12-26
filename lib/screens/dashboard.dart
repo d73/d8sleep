@@ -125,6 +125,11 @@ class _DashboardState extends State<Dashboard> {
       'Summary',
       'Settings',
     ];
+    void selectTab(int i) {
+      tab = i;
+      controller.preview(null);
+    }
+
     return Listener(
       onPointerDown: (_) => controller.activity(),
       onPointerSignal: (_) => controller.activity(),
@@ -134,6 +139,36 @@ class _DashboardState extends State<Dashboard> {
           return KeyEventResult.ignored;
         },
         child: Scaffold(
+          bottomNavigationBar: settings.isAndroid
+              ? SafeArea(
+                  top: false,
+                  child: Row(
+                    children: [
+                      for (var i = 0; i < labels.length; i++)
+                        Expanded(
+                          child: Semantics(
+                            selected: tab == i,
+                            child: TextButton(
+                              style: TextButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 16,
+                                ),
+                                foregroundColor: tab == i
+                                    ? context.colors.primary
+                                    : context.colors.onSurfaceVariant,
+                              ),
+                              onPressed: () => selectTab(i),
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text(i == 0 ? 'Controls' : labels[i]),
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                )
+              : null,
           body: DecoratedBox(
             decoration: BoxDecoration(
               gradient: RadialGradient(
@@ -157,15 +192,14 @@ class _DashboardState extends State<Dashboard> {
                       constraints: const BoxConstraints(maxWidth: 640),
                       child: Column(
                         children: [
-                          DashboardTabs(
-                            labels: labels,
-                            selected: tab,
-                            onSelect: (i) {
-                              tab = i;
-                              controller.preview(null);
-                            },
-                          ),
-                          const SizedBox(height: 10),
+                          if (!settings.isAndroid) ...[
+                            DashboardTabs(
+                              labels: labels,
+                              selected: tab,
+                              onSelect: selectTab,
+                            ),
+                            const SizedBox(height: 10),
+                          ],
                           Expanded(
                             child: ConstrainedBox(
                               constraints: BoxConstraints(

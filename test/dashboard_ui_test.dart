@@ -6,7 +6,8 @@ import 'package:d8sleep/screens/controls_tab.dart';
 import 'package:d8sleep/services/app_settings.dart';
 import 'package:d8sleep/version.dart';
 import 'package:d8sleep/widgets/session_charts.dart';
-import 'package:flutter/foundation.dart' show debugDefaultTargetPlatformOverride;
+import 'package:flutter/foundation.dart'
+    show debugDefaultTargetPlatformOverride;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -14,6 +15,41 @@ import 'package:material_ui/material_ui.dart';
 import 'support/fake_pod.dart';
 
 void main() {
+  testWidgets('Android sends one change on release without confirmation', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 800);
+    addTearDown(tester.view.reset);
+    final fake = FakePod();
+    final store = MemoryLogin()
+      ..saved = (refresh: 'fixture-refresh', device: 'pod');
+    await tester.pumpWidget(
+      SleepApp(
+        settings: AppSettings(null, android: true),
+        clientFactory: () => fake.client,
+        loginStore: store,
+      ),
+    );
+    await tester.pumpAndSettle();
+    final slider = find.byType(Slider);
+    expect(
+      tester.getTopLeft(find.text('Controls')).dy,
+      greaterThan(tester.getBottomLeft(slider).dy),
+    );
+    final drag = await tester.startGesture(tester.getCenter(slider));
+    await drag.moveBy(const Offset(70, 0));
+    await tester.pump();
+    expect(fake.writes, 0);
+    expect(find.text('Apply to Pod'), findsNothing);
+    await drag.up();
+    await tester.pumpAndSettle();
+    expect(fake.writes, 1);
+    await tester.tapAt(tester.getCenter(slider) - const Offset(60, 0));
+    await tester.pumpAndSettle();
+    expect(fake.writes, 2);
+    await tester.pumpWidget(const SizedBox());
+  });
   testWidgets('Windows keeps temperature fresh when inactive or hidden', (
     tester,
   ) async {
@@ -165,9 +201,8 @@ void main() {
           theme: ThemeData.dark(),
           home: Builder(
             builder: (context) => MediaQuery(
-              data: MediaQuery.of(
-                context,
-              ).copyWith(textScaler: TextScaler.linear(scale)),
+              data: MediaQuery.of(context)
+                  .copyWith(textScaler: TextScaler.linear(scale)),
               child: Scaffold(
                 body: SizedBox.expand(
                   child: SingleChildScrollView(

@@ -1,6 +1,6 @@
 # d8sleep
 
-d8sleep is a Flutter app for controlling each side of an Eight Sleep Pod and reviewing sleep sessions. It connects directly to the unofficial Eight Sleep API. Windows is the first target, followed by Android, iPhone and iPad.
+d8sleep is a Flutter app for controlling each side of an Eight Sleep Pod and reviewing sleep sessions. It connects directly to the unofficial Eight Sleep API. On Android, sign in directly and choose your Pod if prompted. Use the bottom tabs to switch views. In Controls, select a powered side and tap the slider or release it after dragging to send the temperature immediately. There is no Apply step on Android. Keep the app open for live readings.
 
 **[Read the user guide](docs/user-guide.md)** · [Settings](docs/user-guide.md#settings) · [Saved login](docs/user-guide.md#saved-login) · [Import history](docs/user-guide.md#import-history) · [Troubleshooting](docs/user-guide.md#troubleshooting)
 

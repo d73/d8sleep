@@ -187,11 +187,12 @@ class SettingsTab extends StatelessWidget {
             settings.confirmPower,
             settings.setConfirmPower,
           ),
-          toggle(
-            'Confirm temperature changes',
-            settings.confirmTemperature,
-            settings.setConfirmTemperature,
-          ),
+          if (!settings.isAndroid)
+            toggle(
+              'Confirm temperature changes',
+              settings.confirmTemperature,
+              settings.setConfirmTemperature,
+            ),
           row('Sign out when idle', _idleChoice()),
           if (customIdle || !_idleOptions.containsKey(settings.idleMinutes))
             TextFormField(
@@ -241,9 +242,8 @@ Future<void> openRepository(BuildContext context) async {
     reportUnexpected('Open repository', error, stack);
   }
   if (context.mounted) {
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: SelectableText(repository.toString())));
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: SelectableText(repository.toString())));
   }
 }
 

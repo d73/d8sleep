@@ -2,7 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:material_ui/material_ui.dart' show ChangeNotifier, Color, ThemeMode;
+import 'package:material_ui/material_ui.dart'
+    show ChangeNotifier, Color, ThemeMode;
 
 import '../models/chart_preferences.dart';
 
@@ -45,15 +46,18 @@ dynamic decodeConfig(String text) => jsonDecode(
 ///
 /// Every setter saves the file and notifies listeners.
 class AppSettings extends ChangeNotifier {
-  AppSettings(this.file) {
+  AppSettings(this.file, {bool? android})
+    : isAndroid = android ?? Platform.isAndroid {
     _load();
   }
 
+  final bool isAndroid;
   final File? file;
   final chartPrefs = ChartPrefs();
   bool stayLoggedIn = true;
   bool confirmPower = true;
-  bool confirmTemperature = true;
+  bool _confirmTemperature = true;
+  bool get confirmTemperature => !isAndroid && _confirmTemperature;
   int idleMinutes = 0;
   String unit = 'Off';
   String displayMode = 'System';
@@ -72,7 +76,7 @@ class AppSettings extends ChangeNotifier {
       if (prefs is! Map) return;
       stayLoggedIn = prefs['stayLoggedIn'] != false;
       confirmPower = prefs['confirmPower'] != false;
-      confirmTemperature = prefs['confirmTemperature'] != false;
+      _confirmTemperature = prefs['confirmTemperature'] != false;
       chartPrefs.load(prefs['charts']);
       if (temperatureUnits.contains(prefs['unit'])) unit = prefs['unit'];
       final minutes = prefs['idle'];
@@ -143,7 +147,7 @@ class AppSettings extends ChangeNotifier {
   void setStayLoggedIn(bool value) => _change(() => stayLoggedIn = value);
   void setConfirmPower(bool value) => _change(() => confirmPower = value);
   void setConfirmTemperature(bool value) =>
-      _change(() => confirmTemperature = value);
+      _change(() => _confirmTemperature = value);
   void setIdleMinutes(int value) => _change(() => idleMinutes = value);
   void setUnit(String value) => _change(() => unit = value);
   void setDisplayMode(String value) => _change(() => displayMode = value);
