@@ -251,7 +251,7 @@ class _DashboardState extends State<Dashboard> {
     final pending = controller.pending;
     final writable = controller.writable;
     final side = SideSettings(
-      level: pending ?? reading.target ?? 0,
+      level: controller.displayedLevel ?? 0,
       enabled: reading.power == true,
     );
     final connection = s.error != null

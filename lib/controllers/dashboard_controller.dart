@@ -30,6 +30,8 @@ class DashboardController extends ChangeNotifier {
   bool signingOut = false;
   String? _selectedName;
   int? _pending;
+  int? _sending;
+  num? get displayedLevel => _pending ?? _sending ?? reading.target;
   int? get pending => _pending;
 
   List<String> get names => session!.pod.sides.map((s) => s.name).toList();
@@ -55,8 +57,10 @@ class DashboardController extends ChangeNotifier {
 
   void apply(int level) {
     if (!writable || pending != level) return;
-    preview(null);
-    if (level != reading.target) session!.change(reading, level: level);
+    _pending = null;
+    if (level == reading.target) return notifyListeners();
+    _sending = level;
+    session!.change(reading, level: level);
   }
 
   void activity() {
@@ -84,6 +88,7 @@ class DashboardController extends ChangeNotifier {
   }
 
   void _sync() {
+    if (!session!.busy || reading.name != _selectedName) _sending = null;
     if (reading.name != _selectedName) _pending = null;
     _selectedName = reading.name;
     notifyListeners();
@@ -115,6 +120,7 @@ class DashboardController extends ChangeNotifier {
     _idle?.cancel();
     _session?.dispose();
     _session = null;
+    _sending = null;
     _pending = null;
   }
 

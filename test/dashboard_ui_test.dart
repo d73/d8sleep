@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui' show PointerDeviceKind;
 
 import 'package:d8sleep/app.dart';
@@ -42,7 +43,14 @@ void main() {
     await tester.pump();
     expect(fake.writes, 0);
     expect(find.text('Apply to Pod'), findsNothing);
+    final released = tester.widget<Slider>(slider).value;
+    final gate = Completer<void>();
+    fake.writeGate = gate.future;
     await drag.up();
+    await tester.pump();
+    expect(fake.writes, 1);
+    expect(tester.widget<Slider>(slider).value, released);
+    gate.complete();
     await tester.pumpAndSettle();
     expect(fake.writes, 1);
     await tester.tapAt(tester.getCenter(slider) - const Offset(60, 0));

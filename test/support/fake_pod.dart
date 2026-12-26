@@ -29,6 +29,7 @@ class FakePod {
   int target = -35;
   int current = -12;
   int writes = 0;
+  Future<void>? writeGate;
   bool off = false;
   bool ignore = false;
   bool expired = false;
@@ -157,6 +158,7 @@ class FakePod {
     if (request.method == 'PUT') {
       expectSync(path, '/v1/users/user-a/temperature');
       writes++;
+      await writeGate;
       final data = jsonDecode(request.body);
       if (!ignore) {
         if (data['currentLevel'] != null) {
