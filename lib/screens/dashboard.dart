@@ -150,17 +150,20 @@ class _DashboardState extends State<Dashboard> {
                             selected: tab == i,
                             child: TextButton(
                               style: TextButton.styleFrom(
-                                padding: const EdgeInsets.symmetric(
-                                  vertical: 16,
+                                padding: EdgeInsets.symmetric(
+                                  vertical: settings.tabTitles.length == 2
+                                      ? 8
+                                      : 16,
                                 ),
                                 foregroundColor: tab == i
                                     ? context.colors.primary
                                     : context.colors.onSurfaceVariant,
                               ),
                               onPressed: () => selectTab(i),
-                              child: dashboardTabIcon(
+                              child: dashboardTabTitle(
                                 i,
                                 i == 0 ? 'Controls' : labels[i],
+                                settings.tabTitles,
                               ),
                             ),
                           ),
@@ -195,6 +198,7 @@ class _DashboardState extends State<Dashboard> {
                           if (!settings.isAndroid) ...[
                             DashboardTabs(
                               labels: labels,
+                              titles: settings.tabTitles,
                               selected: tab,
                               onSelect: selectTab,
                             ),

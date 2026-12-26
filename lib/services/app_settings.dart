@@ -7,6 +7,8 @@ import 'package:material_ui/material_ui.dart'
 
 import '../models/chart_preferences.dart';
 
+enum TabTitle { icons, text }
+
 const accents = {
   'Blue': Color(0xff3974b8),
   'Teal': Color(0xff217571),
@@ -59,6 +61,12 @@ class AppSettings extends ChangeNotifier {
   bool _confirmTemperature = true;
   bool get confirmTemperature => !isAndroid && _confirmTemperature;
   int idleMinutes = 0;
+  Set<TabTitle> tabTitles = const {TabTitle.icons};
+  void setTabTitles(Set<TabTitle> titles) {
+    if (titles.isEmpty) return;
+    _change(() => tabTitles = Set.unmodifiable(titles));
+  }
+
   String unit = 'Off';
   String displayMode = 'System';
   Color accent = accents['Blue']!;
@@ -82,6 +90,13 @@ class AppSettings extends ChangeNotifier {
       final minutes = prefs['idle'];
       if (minutes is int && minutes >= 5 && minutes <= 1440) {
         idleMinutes = minutes;
+      }
+      final titles = prefs['tabTitles'];
+      if (titles is List) {
+        final valid = TabTitle.values
+            .where((t) => titles.contains(t.name))
+            .toSet();
+        if (valid.isNotEmpty) tabTitles = Set.unmodifiable(valid);
       }
       displayMode = savedDisplayMode(prefs);
       accent = accents[prefs['color']] ?? accent;
@@ -110,6 +125,7 @@ class AppSettings extends ChangeNotifier {
         orElse: () => 'Blue',
       ),
       'displayMode': displayMode,
+      'tabTitles': tabTitles.map((t) => t.name).toList(),
       'unit': unit,
       'idle': idleMinutes,
     });

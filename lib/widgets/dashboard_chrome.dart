@@ -1,7 +1,8 @@
 import 'package:material_ui/material_ui.dart';
+import '../services/app_settings.dart';
 import 'theme_helpers.dart';
 
-Widget dashboardTabIcon(int index, String label) {
+Widget dashboardTabTitle(int index, String label, Set<TabTitle> titles) {
   const icons = [
     Icons.tune,
     Icons.monitor_heart_outlined,
@@ -9,7 +10,19 @@ Widget dashboardTabIcon(int index, String label) {
     Icons.description_outlined,
     Icons.settings_outlined,
   ];
-  return Tooltip(message: label, child: Icon(icons[index]));
+  if (!titles.contains(TabTitle.text)) {
+    return Tooltip(message: label, child: Icon(icons[index]));
+  }
+  return FittedBox(
+    fit: BoxFit.scaleDown,
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (titles.contains(TabTitle.icons)) Icon(icons[index], size: 20),
+        Text(label),
+      ],
+    ),
+  );
 }
 
 /// The row of tab buttons at the top of the dashboard.
@@ -17,10 +30,12 @@ class DashboardTabs extends StatelessWidget {
   const DashboardTabs({
     super.key,
     required this.labels,
+    required this.titles,
     required this.selected,
     required this.onSelect,
   });
   final List<String> labels;
+  final Set<TabTitle> titles;
   final int selected;
   final ValueChanged<int> onSelect;
 
@@ -31,7 +46,8 @@ class DashboardTabs extends StatelessWidget {
     return LayoutBuilder(
       builder: (ctx, c) {
         final compact =
-            c.maxWidth < 520 || MediaQuery.textScalerOf(ctx).scale(14) > 18;
+            titles.contains(TabTitle.text) &&
+            (c.maxWidth < 520 || MediaQuery.textScalerOf(ctx).scale(14) > 18);
         return Wrap(
           spacing: 4,
           runSpacing: 4,
@@ -71,7 +87,7 @@ class DashboardTabs extends StatelessWidget {
                       ),
                     ),
                     onPressed: () => onSelect(i),
-                    child: dashboardTabIcon(i, labels[i]),
+                    child: dashboardTabTitle(i, labels[i], titles),
                   ),
                 ),
               ),

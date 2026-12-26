@@ -193,6 +193,18 @@ class SettingsTab extends StatelessWidget {
               settings.confirmTemperature,
               settings.setConfirmTemperature,
             ),
+          row(
+            'Tab titles:',
+            SegmentedButton<TabTitle>(
+              segments: const [
+                ButtonSegment(value: TabTitle.icons, label: Text('Icons')),
+                ButtonSegment(value: TabTitle.text, label: Text('Text')),
+              ],
+              multiSelectionEnabled: true,
+              selected: settings.tabTitles,
+              onSelectionChanged: settings.setTabTitles,
+            ),
+          ),
           row('Sign out when idle', _idleChoice()),
           if (customIdle || !_idleOptions.containsKey(settings.idleMinutes))
             TextFormField(
@@ -242,8 +254,9 @@ Future<void> openRepository(BuildContext context) async {
     reportUnexpected('Open repository', error, stack);
   }
   if (context.mounted) {
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: SelectableText(repository.toString())));
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: SelectableText(repository.toString())));
   }
 }
 

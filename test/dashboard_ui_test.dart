@@ -44,7 +44,7 @@ void main() {
     expect(tester.getCenter(slider).dy, lessThan(tallY - 40));
     expect(
       tester.getBottomLeft(slider).dy,
-      lessThan(tester.getTopLeft(find.text('Controls')).dy),
+      lessThan(tester.getTopLeft(find.byTooltip('Controls')).dy),
     );
     tester.view.physicalSize = const Size(360, 800);
     await tester.pumpAndSettle();
@@ -178,6 +178,16 @@ void main() {
       expect(find.textContaining('HR '), findsOneWidget);
       await tap('Settings');
       expect(find.text('Session charts'), findsNothing);
+      await tap('Text');
+      expect(find.text('Bedroom Controls'), findsOneWidget);
+      expect(find.byIcon(Icons.tune), findsOneWidget);
+      await tap('Icons');
+      expect(find.byIcon(Icons.tune), findsNothing);
+      await tap('Text');
+      expect(find.text('Bedroom Controls'), findsOneWidget);
+      await tap('Icons');
+      await tap('Text');
+      expect(find.byTooltip('Bedroom Controls'), findsOneWidget);
       await tap('Confirm temperature changes');
       await tap('Summary');
       expect(find.byType(Timeline), findsNothing);

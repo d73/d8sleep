@@ -12,6 +12,21 @@ void main() {
   });
   tearDown(() => folder.delete(recursive: true));
 
+  test('tab titles persist and cannot be empty', () async {
+    final settings = AppSettings(file);
+    expect(settings.tabTitles, {TabTitle.icons});
+    for (final titles in [
+      TabTitle.values.toSet(),
+      {TabTitle.text},
+      {TabTitle.icons},
+    ]) {
+      settings.setTabTitles(titles);
+      settings.setTabTitles({});
+      await settings.pendingWrites;
+      expect(AppSettings(file).tabTitles, titles);
+    }
+  });
+
   test('defaults apply when there is no file', () {
     final settings = AppSettings(file);
     expect(settings.stayLoggedIn, isTrue);
