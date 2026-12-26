@@ -35,7 +35,7 @@ void main() {
     await tester.pumpAndSettle();
     final slider = find.byType(Slider);
     expect(
-      tester.getTopLeft(find.text('Controls')).dy,
+      tester.getTopLeft(find.byTooltip('Controls')).dy,
       greaterThan(tester.getBottomLeft(slider).dy),
     );
     final tallY = tester.getCenter(slider).dy;
@@ -120,7 +120,8 @@ void main() {
       expect(find.text(versionLabel), findsOneWidget);
       await tester.pumpAndSettle();
       Future<void> tap(String text) async {
-        await tester.tap(find.text(text));
+        final target = find.byTooltip(text);
+        await tester.tap(target.evaluate().isEmpty ? find.text(text) : target);
         await tester.pumpAndSettle();
       }
 
@@ -136,7 +137,10 @@ void main() {
       ]) {
         await tap(title);
         final button = tester.widget<TextButton>(
-          find.widgetWithText(TextButton, title),
+          find.ancestor(
+            of: find.byTooltip(title),
+            matching: find.byType(TextButton),
+          ),
         );
         expect(button.style!.side!.resolve({})!.width, greaterThanOrEqualTo(1));
         expect(
@@ -148,7 +152,14 @@ void main() {
           title == 'Settings' ? findsOneWidget : findsNothing,
         );
         expect(
-          tester.getSize(find.widgetWithText(TextButton, title)).width,
+          tester
+              .getSize(
+                find.ancestor(
+                  of: find.byTooltip(title),
+                  matching: find.byType(TextButton),
+                ),
+              )
+              .width,
           closeTo(124.8, 0.01),
         );
       }
@@ -350,7 +361,7 @@ void main() {
       SleepApp(clientFactory: () => fake.client, loginStore: store),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Charts'));
+    await tester.tap(find.byTooltip('Charts'));
     await tester.pumpAndSettle();
     final panel = find.byKey(const ValueKey('panel-2'));
     final scroll = find
@@ -363,14 +374,14 @@ void main() {
     expect(tester.getRect(timeline).height, closeTo(original.height + 200, 1));
     tester.view.physicalSize = const Size(966, 645);
     await tester.pumpAndSettle();
-    final tabs = tester.getRect(find.text('Charts'));
+    final tabs = tester.getRect(find.byTooltip('Charts'));
     expect(tester.state<ScrollableState>(scroll).position.maxScrollExtent, 0);
     await tester.tap(find.byTooltip('Chart colors and order'));
     await tester.pumpAndSettle();
     expect(find.text('Deep'), findsNothing);
     expect(find.byTooltip('Choose color'), findsNWidgets(5));
     expect(tester.getRect(timeline), original);
-    expect(tester.getRect(find.text('Charts')), tabs);
+    expect(tester.getRect(find.byTooltip('Charts')), tabs);
     expect(
       tester.getBottomLeft(find.byTooltip('Move down').last).dy,
       lessThan(original.top),
@@ -383,7 +394,7 @@ void main() {
     expect(tester.getRect(timeline), original);
     await tester.tap(find.byTooltip('Older session'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Summary'));
+    await tester.tap(find.byTooltip('Summary'));
     await tester.pumpAndSettle();
     expect(find.text('73'), findsOneWidget);
     await tester.tap(find.byTooltip('Sleep stage colors'));
@@ -398,7 +409,7 @@ void main() {
     await tester.tap(find.byTooltip('Close sleep stage editor'));
     await tester.pumpAndSettle();
     expect(find.byType(Timeline), findsNothing);
-    await tester.tap(find.text('Charts'));
+    await tester.tap(find.byTooltip('Charts'));
     await tester.pumpAndSettle();
     expect(find.text('2 of 2'), findsOneWidget);
     tester.view.physicalSize = const Size(320, 490);
@@ -424,7 +435,7 @@ void main() {
       SleepApp(clientFactory: () => fake.client, loginStore: store),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Settings'));
+    await tester.tap(find.byTooltip('Settings'));
     await tester.pumpAndSettle();
     expect(find.text(versionLabel), findsOneWidget);
     expect(
@@ -525,7 +536,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Live'), findsOneWidget);
     fake.offlinePath = '/v1/devices/pod';
-    await tester.tap(find.text('Status'));
+    await tester.tap(find.byTooltip('Status'));
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.byTooltip('Refresh Pod'));
     await tester.pumpAndSettle();
@@ -566,7 +577,7 @@ void main() {
       SleepApp(clientFactory: () => fake.client, loginStore: store),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Settings'));
+    await tester.tap(find.byTooltip('Settings'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Never'));
     await tester.pumpAndSettle();
@@ -596,9 +607,13 @@ void main() {
         true,
       );
       Future<void> tap(String label) async {
-        await tester.ensureVisible(find.text(label));
+        final tooltip = find.byTooltip(label);
+        await tester.ensureVisible(
+          tooltip.evaluate().isEmpty ? find.text(label) : tooltip,
+        );
         await tester.pumpAndSettle();
-        await tester.tap(find.text(label));
+        final target = find.byTooltip(label);
+        await tester.tap(target.evaluate().isEmpty ? find.text(label) : target);
         await tester.pumpAndSettle();
       }
 

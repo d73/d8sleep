@@ -158,9 +158,9 @@ class _DashboardState extends State<Dashboard> {
                                     : context.colors.onSurfaceVariant,
                               ),
                               onPressed: () => selectTab(i),
-                              child: FittedBox(
-                                fit: BoxFit.scaleDown,
-                                child: Text(i == 0 ? 'Controls' : labels[i]),
+                              child: dashboardTabIcon(
+                                i,
+                                i == 0 ? 'Controls' : labels[i],
                               ),
                             ),
                           ),

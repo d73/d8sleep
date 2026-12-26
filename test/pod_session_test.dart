@@ -93,7 +93,7 @@ void main() {
         await tester.enterText(find.byType(TextField).last, 'test');
         await tester.tap(find.text('Sign in'));
         await tester.pumpAndSettle();
-        expect(find.text('Settings'), findsOneWidget);
+        expect(find.byTooltip('Settings'), findsOneWidget);
         expect(store.saved, isNull);
         expect(fake.writes, 0);
         await tester.pumpWidget(const SizedBox());

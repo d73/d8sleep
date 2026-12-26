@@ -1,6 +1,17 @@
 import 'package:material_ui/material_ui.dart';
 import 'theme_helpers.dart';
 
+Widget dashboardTabIcon(int index, String label) {
+  const icons = [
+    Icons.tune,
+    Icons.monitor_heart_outlined,
+    Icons.show_chart,
+    Icons.description_outlined,
+    Icons.settings_outlined,
+  ];
+  return Tooltip(message: label, child: Icon(icons[index]));
+}
+
 /// The row of tab buttons at the top of the dashboard.
 class DashboardTabs extends StatelessWidget {
   const DashboardTabs({
@@ -60,12 +71,7 @@ class DashboardTabs extends StatelessWidget {
                       ),
                     ),
                     onPressed: () => onSelect(i),
-                    child: Text(
-                      labels[i],
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      textAlign: TextAlign.center,
-                    ),
+                    child: dashboardTabIcon(i, labels[i]),
                   ),
                 ),
               ),
